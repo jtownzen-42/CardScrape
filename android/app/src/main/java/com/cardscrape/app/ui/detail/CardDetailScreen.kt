@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,11 +27,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -42,8 +44,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -57,12 +61,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.cardscrape.app.data.model.CardIdentity
 import com.cardscrape.app.data.model.CenteringInput
 import com.cardscrape.app.data.model.DefectInputs
 import com.cardscrape.app.data.model.Sport
 import com.cardscrape.app.ui.CardScrapeUiState
+import com.cardscrape.app.ui.ScanSlot
+import kotlin.math.round
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -72,6 +79,7 @@ fun CardDetailScreen(
     onUpdateIdentity: ((CardIdentity) -> CardIdentity) -> Unit,
     onUpdateCenteringAndDefects: (CenteringInput, DefectInputs) -> Unit,
     onAiInspectCorners: () -> Unit,
+    onRetakeSlot: (ScanSlot) -> Unit,
     onRefreshComps: () -> Unit,
     onUpdateManualPrices: (String, String, String) -> Unit,
     onUpdateNotes: (String) -> Unit,
@@ -83,6 +91,31 @@ fun CardDetailScreen(
     val defects = uiState.defects
     val grade = uiState.gradeEstimate
     val roi = uiState.roiResponse
+
+    // 4 visual caliper border fractions (fraction of card width/height from each edge to inner printed border)
+    val initSumX = 0.16f
+    val initSumY = 0.14f
+    var leftBorderFrac by remember(uiState.frontCapture?.imagePath) {
+        mutableFloatStateOf(((centering.frontLeftPct / 100.0).toFloat() * initSumX).coerceIn(0.02f, 0.28f))
+    }
+    var rightBorderFrac by remember(uiState.frontCapture?.imagePath) {
+        mutableFloatStateOf((((100.0 - centering.frontLeftPct) / 100.0).toFloat() * initSumX).coerceIn(0.02f, 0.28f))
+    }
+    var topBorderFrac by remember(uiState.frontCapture?.imagePath) {
+        mutableFloatStateOf(((centering.frontTopPct / 100.0).toFloat() * initSumY).coerceIn(0.02f, 0.28f))
+    }
+    var bottomBorderFrac by remember(uiState.frontCapture?.imagePath) {
+        mutableFloatStateOf((((100.0 - centering.frontTopPct) / 100.0).toFloat() * initSumY).coerceIn(0.02f, 0.28f))
+    }
+
+    fun pushBorderCalipers(l: Float, r: Float, t: Float, b: Float) {
+        val lrPct = round(((l / (l + r).coerceAtLeast(0.001f)) * 100.0) * 10.0) / 10.0
+        val tbPct = round(((t / (t + b).coerceAtLeast(0.001f)) * 100.0) * 10.0) / 10.0
+        onUpdateCenteringAndDefects(
+            centering.copy(frontLeftPct = lrPct, frontTopPct = tbPct),
+            defects,
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -96,20 +129,31 @@ fun CardDetailScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f),
+            ) {
                 IconButton(onClick = onBack) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                 }
-                Text("Card Evaluation & EV", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(
+                    "Card Evaluation & EV",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                )
             }
-            Button(onClick = onSaveToVault) {
-                Icon(Icons.Default.Save, contentDescription = null)
+            Button(
+                onClick = onSaveToVault,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+            ) {
+                Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Save")
+                Text("Save", maxLines = 1)
             }
         }
 
-        // Warnings banner (e.g. $0 offline mode notice)
+        // Warnings banner
         if (uiState.identifyWarnings.isNotEmpty()) {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                 Column(modifier = Modifier.padding(10.dp)) {
@@ -172,7 +216,11 @@ fun CardDetailScreen(
         // 2. Identity & Parallel Confirmation
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Card Identity (${identity.sourceProvider})", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    "Card Identity (${identity.sourceProvider})",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
 
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(Sport.BASEBALL, Sport.BASKETBALL, Sport.FOOTBALL, Sport.HOCKEY).forEach { sp ->
@@ -220,13 +268,15 @@ fun CardDetailScreen(
                 OutlinedTextField(
                     value = identity.setName,
                     onValueChange = { v -> onUpdateIdentity { it.copy(setName = v) } },
-                    label = { Text("Set / Brand (e.g. Prizm, Topps Chrome, Young Guns)") },
+                    label = { Text("Set / Brand (e.g. Topps Chrome, Prizm, Young Guns)") },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                 )
 
                 Text("Parallel / Variation (1-Tap Disambiguation):", style = MaterialTheme.typography.labelMedium)
-                val allParallels = (identity.parallelCandidates + listOf("Base", "Silver Prizm", "Refractor", "Holo")).distinct()
+                val allParallels = (identity.parallelCandidates + listOf(
+                    "Base", "Refractor", "Gold Refractor", "Silver Prizm", "Holo"
+                )).distinct()
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     allParallels.forEach { p ->
                         FilterChip(
@@ -246,7 +296,7 @@ fun CardDetailScreen(
             }
         }
 
-        // 3. Interactive Centering Calipers & Grade Estimation
+        // 3. Interactive Visual 4-Border Calipers, 4-Corner Loupe & Grade Estimation
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
@@ -254,20 +304,30 @@ fun CardDetailScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Pre-Grade Estimate", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text(
-                        "${grade.projectedLabel} • ${grade.confidence} CONF",
-                        color = MaterialTheme.colorScheme.primary,
+                        "Pre-Grade Estimate",
+                        style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "${grade.projectedLabel} • ${grade.confidence}",
+                        color = Color(0xFF052E16),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        modifier = Modifier
+                            .background(Color(0xFF4ADE80), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
                     )
                 }
 
-                // Caliper overlay on captured front image
+                // Caliper overlay drawn directly at Left/Right/Top/Bottom border fractions
                 val frontPath = uiState.frontCapture?.imagePath
                 if (frontPath != null) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(0.65f)
+                            .fillMaxWidth(0.70f)
                             .aspectRatio(2.5f / 3.5f)
                             .align(Alignment.CenterHorizontally)
                             .clip(RoundedCornerShape(10.dp)),
@@ -279,22 +339,30 @@ fun CardDetailScreen(
                             modifier = Modifier.fillMaxSize(),
                         )
                         Canvas(modifier = Modifier.fillMaxSize()) {
-                            val leftMargin = ((centering.frontLeftPct / 100f) * 0.16f).toFloat() * size.width
-                            val rightMargin = (((100f - centering.frontLeftPct) / 100f) * 0.16f).toFloat() * size.width
-                            val topMargin = ((centering.frontTopPct / 100f) * 0.14f).toFloat() * size.height
-                            val bottomMargin = (((100f - centering.frontTopPct) / 100f) * 0.14f).toFloat() * size.height
+                            val lx = leftBorderFrac * size.width
+                            val rx = size.width - (rightBorderFrac * size.width)
+                            val ty = topBorderFrac * size.height
+                            val by = size.height - (bottomBorderFrac * size.height)
 
                             val lineColor = Color(0xFF38BDF8)
-                            drawLine(lineColor, Offset(leftMargin, 0f), Offset(leftMargin, size.height), strokeWidth = 3f)
-                            drawLine(lineColor, Offset(size.width - rightMargin, 0f), Offset(size.width - rightMargin, size.height), strokeWidth = 3f)
-                            drawLine(lineColor, Offset(0f, topMargin), Offset(size.width, topMargin), strokeWidth = 3f)
-                            drawLine(lineColor, Offset(0f, size.height - bottomMargin), Offset(size.width, size.height - bottomMargin), strokeWidth = 3f)
+                            drawLine(lineColor, Offset(lx, 0f), Offset(lx, size.height), strokeWidth = 3.5f)
+                            drawLine(lineColor, Offset(rx, 0f), Offset(rx, size.height), strokeWidth = 3.5f)
+                            drawLine(lineColor, Offset(0f, ty), Offset(size.width, ty), strokeWidth = 3.5f)
+                            drawLine(lineColor, Offset(0f, by), Offset(size.width, by), strokeWidth = 3.5f)
                         }
                     }
+                    Text(
+                        "Slide the 4 blue border lines onto the card's printed inner frame for exact centering:",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
 
                 // Grader Centering Ceilings
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
                     grade.centeringSummary.ceilings.forEach { (grader, ceiling) ->
                         Text(
                             "$grader: $ceiling",
@@ -306,23 +374,85 @@ fun CardDetailScreen(
                     }
                 }
 
-                Text("Front L/R Centering: ${grade.centeringSummary.frontLr}")
-                Slider(
-                    value = centering.frontLeftPct.toFloat(),
-                    onValueChange = { v -> onUpdateCenteringAndDefects(centering.copy(frontLeftPct = v.toDouble()), defects) },
-                    valueRange = 25f..75f,
+                // 4 Independent Visual Border Caliper Sliders (Left/Right -> L/R %, Top/Bottom -> T/B %)
+                Text(
+                    "Front L/R Centering: ${grade.centeringSummary.frontLr}",
+                    fontWeight = FontWeight.SemiBold,
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Left Border (${"%.1f".format(leftBorderFrac * 100)}%)", style = MaterialTheme.typography.labelSmall)
+                        Slider(
+                            value = leftBorderFrac,
+                            onValueChange = { v ->
+                                leftBorderFrac = v
+                                pushBorderCalipers(v, rightBorderFrac, topBorderFrac, bottomBorderFrac)
+                            },
+                            valueRange = 0.02f..0.28f,
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Right Border (${"%.1f".format(rightBorderFrac * 100)}%)", style = MaterialTheme.typography.labelSmall)
+                        Slider(
+                            value = rightBorderFrac,
+                            onValueChange = { v ->
+                                rightBorderFrac = v
+                                pushBorderCalipers(leftBorderFrac, v, topBorderFrac, bottomBorderFrac)
+                            },
+                            valueRange = 0.02f..0.28f,
+                        )
+                    }
+                }
 
-                Text("Front T/B Centering: ${grade.centeringSummary.frontTb}")
-                Slider(
-                    value = centering.frontTopPct.toFloat(),
-                    onValueChange = { v -> onUpdateCenteringAndDefects(centering.copy(frontTopPct = v.toDouble()), defects) },
-                    valueRange = 25f..75f,
+                Text(
+                    "Front T/B Centering: ${grade.centeringSummary.frontTb}",
+                    fontWeight = FontWeight.SemiBold,
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Top Border (${"%.1f".format(topBorderFrac * 100)}%)", style = MaterialTheme.typography.labelSmall)
+                        Slider(
+                            value = topBorderFrac,
+                            onValueChange = { v ->
+                                topBorderFrac = v
+                                pushBorderCalipers(leftBorderFrac, rightBorderFrac, v, bottomBorderFrac)
+                            },
+                            valueRange = 0.02f..0.28f,
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Bottom Border (${"%.1f".format(bottomBorderFrac * 100)}%)", style = MaterialTheme.typography.labelSmall)
+                        Slider(
+                            value = bottomBorderFrac,
+                            onValueChange = { v ->
+                                bottomBorderFrac = v
+                                pushBorderCalipers(leftBorderFrac, rightBorderFrac, topBorderFrac, v)
+                            },
+                            valueRange = 0.02f..0.28f,
+                        )
+                    }
+                }
 
-                // 2x2 Dedicated Macro Corner Loupe Grid (tap any corner for full-screen zoom) + AI Inspect
+                HorizontalDivider()
+
+                // 2x2 Dedicated Macro Corner Loupe Grid (tap any corner for full-screen zoom + 1-tap Retake)
                 val cornerPaths = uiState.bestCornerPathsInDisplayOrder
-                var zoomedCorner by remember { mutableStateOf<Pair<String, String>?>(null) }
+                val cornerSlots = listOf(
+                    ScanSlot.CORNER_TL,
+                    ScanSlot.CORNER_TR,
+                    ScanSlot.CORNER_BL,
+                    ScanSlot.CORNER_BR,
+                )
+                val cornerLabels = listOf("Top-Left", "Top-Right", "Bottom-Left", "Bottom-Right")
+                var zoomedCorner by remember { mutableStateOf<Triple<String, String, ScanSlot>?>(null) }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -330,41 +460,48 @@ fun CardDetailScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("4-Corner Macro Loupe", style = MaterialTheme.typography.labelLarge)
+                        Text("4-Corner Macro Loupe", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
                         Text(
-                            "Tap any corner photo for close-up inspection",
+                            "Tap any corner to zoom or retake",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    OutlinedButton(onClick = onAiInspectCorners, enabled = !uiState.isBusy) {
-                        Text("AI Inspect")
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = onAiInspectCorners,
+                        enabled = !uiState.isBusy,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Text("AI Inspect", maxLines = 1, softWrap = false)
                     }
                 }
                 if (cornerPaths.any { it != null }) {
-                    val labels = listOf("Top-Left", "Top-Right", "Bottom-Left", "Bottom-Right")
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         listOf(listOf(0, 1), listOf(2, 3)).forEach { rowIndices ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 rowIndices.forEach { idx ->
                                     val path = cornerPaths.getOrNull(idx)
                                     Column(
                                         modifier = Modifier.weight(1f),
                                         horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
                                     ) {
                                         if (path != null) {
                                             AsyncImage(
                                                 model = path,
-                                                contentDescription = labels[idx],
+                                                contentDescription = cornerLabels[idx],
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .height(104.dp)
                                                     .clip(RoundedCornerShape(8.dp))
-                                                    .clickable { zoomedCorner = labels[idx] to path },
+                                                    .clickable {
+                                                        zoomedCorner = Triple(cornerLabels[idx], path, cornerSlots[idx])
+                                                    },
                                             )
                                         } else {
                                             Box(
@@ -372,13 +509,14 @@ fun CardDetailScreen(
                                                     .fillMaxWidth()
                                                     .height(104.dp)
                                                     .clip(RoundedCornerShape(8.dp))
-                                                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                                    .clickable { onRetakeSlot(cornerSlots[idx]) },
                                                 contentAlignment = Alignment.Center,
                                             ) {
-                                                Text("No shot", style = MaterialTheme.typography.labelSmall)
+                                                Text("Tap to Snap", style = MaterialTheme.typography.labelSmall)
                                             }
                                         }
-                                        Text(labels[idx], style = MaterialTheme.typography.labelSmall)
+                                        Text(cornerLabels[idx], style = MaterialTheme.typography.labelSmall)
                                     }
                                 }
                             }
@@ -386,7 +524,7 @@ fun CardDetailScreen(
                     }
                 }
 
-                zoomedCorner?.let { (label, path) ->
+                zoomedCorner?.let { (label, path, slot) ->
                     AlertDialog(
                         onDismissRequest = { zoomedCorner = null },
                         title = { Text("$label Corner Macro") },
@@ -401,12 +539,39 @@ fun CardDetailScreen(
                                     .clip(RoundedCornerShape(10.dp)),
                             )
                         },
+                        dismissButton = {
+                            OutlinedButton(
+                                onClick = {
+                                    zoomedCorner = null
+                                    onRetakeSlot(slot)
+                                }
+                            ) {
+                                Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Retake")
+                            }
+                        },
                         confirmButton = {
                             TextButton(onClick = { zoomedCorner = null }) {
                                 Text("Close")
                             }
                         },
                     )
+                }
+
+                // AI Grader Audit Notes (surfaces real Gemini/Ximilar findings or fallback status)
+                if (grade.notes.isNotEmpty()) {
+                    Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Text("Pre-Grade Audit Notes:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            grade.notes.forEach { n ->
+                                Text("• $n", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
                 }
 
                 Text("Corners Score: ${"%.1f".format(defects.cornersScore)}")
@@ -460,11 +625,20 @@ fun CardDetailScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Market Comps (Raw vs Graded)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    OutlinedButton(onClick = onRefreshComps) {
-                        Icon(Icons.Default.Search, contentDescription = null)
+                    Text(
+                        "Market Comps",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    OutlinedButton(
+                        onClick = onRefreshComps,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    ) {
+                        Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Fetch APIs")
+                        Text("Fetch APIs", maxLines = 1, softWrap = false)
                     }
                 }
 
@@ -489,7 +663,8 @@ fun CardDetailScreen(
                     OutlinedTextField(
                         value = uiState.manualRawPrice,
                         onValueChange = { onUpdateManualPrices(it, uiState.manualPsa9Price, uiState.manualPsa10Price) },
-                        label = { Text("Raw $") },
+                        label = { Text("Raw", maxLines = 1) },
+                        prefix = { Text("$") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier.weight(1f),
                         singleLine = true,
@@ -497,7 +672,8 @@ fun CardDetailScreen(
                     OutlinedTextField(
                         value = uiState.manualPsa9Price,
                         onValueChange = { onUpdateManualPrices(uiState.manualRawPrice, it, uiState.manualPsa10Price) },
-                        label = { Text("PSA 9 $") },
+                        label = { Text("PSA 9", maxLines = 1) },
+                        prefix = { Text("$") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier.weight(1f),
                         singleLine = true,
@@ -505,23 +681,25 @@ fun CardDetailScreen(
                     OutlinedTextField(
                         value = uiState.manualPsa10Price,
                         onValueChange = { onUpdateManualPrices(uiState.manualRawPrice, uiState.manualPsa9Price, it) },
-                        label = { Text("PSA 10 $") },
+                        label = { Text("PSA 10", maxLines = 1) },
+                        prefix = { Text("$") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier.weight(1f),
                         singleLine = true,
                     )
                 }
 
-                // Always-free $0 deep links to 130point and eBay Sold
+                // Always-free $0 deep links to 130point, eBay Sold, and TCDB Checklist
                 val links = uiState.marketComps?.deepLinks ?: emptyMap()
                 if (links.isNotEmpty()) {
-                    Text("Free Instant Comp Lookups ($0/mo):", style = MaterialTheme.typography.labelMedium)
+                    Text("Free Instant Comp & Checklist Lookups ($0/mo):", style = MaterialTheme.typography.labelMedium)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         val buttonSpecs = listOf(
                             "130point_all" to "130point Sold",
                             "ebay_sold_raw" to "eBay Sold (Raw)",
                             "ebay_sold_psa10" to "eBay Sold (PSA 10)",
                             "ebay_sold_psa9" to "eBay Sold (PSA 9)",
+                            "tcdb_checklist" to "TCDB Checklist",
                         )
                         buttonSpecs.forEach { (key, label) ->
                             val url = links[key]
@@ -530,11 +708,12 @@ fun CardDetailScreen(
                                     onClick = {
                                         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
                                         context.startActivity(intent)
-                                    }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                                 ) {
-                                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null)
+                                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text(label)
+                                    Text(label, maxLines = 1, softWrap = false)
                                 }
                             }
                         }

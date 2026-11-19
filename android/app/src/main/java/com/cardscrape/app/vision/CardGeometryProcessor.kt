@@ -166,13 +166,15 @@ object CardGeometryProcessor {
 
         val srcMat = Mat()
         Utils.bitmapToMat(roiBitmap, srcMat)
+        val bgr = Mat()
+        Imgproc.cvtColor(srcMat, bgr, Imgproc.COLOR_RGBA2BGR)
         val gray = Mat()
-        Imgproc.cvtColor(srcMat, gray, Imgproc.COLOR_RGBA2GRAY)
+        Imgproc.cvtColor(bgr, gray, Imgproc.COLOR_BGR2GRAY)
 
         val sharpness = computeLaplacianVariance(gray)
         val glareRatio = computeGlareRatio(gray)
 
-        val corners = detectCardCorners(gray)
+        val corners = detectCardCorners(bgr, gray)
         var warpedBitmap = tightGuideBitmap
         var warped = false
 
@@ -199,6 +201,7 @@ object CardGeometryProcessor {
         }
 
         srcMat.release()
+        bgr.release()
         gray.release()
 
         val (estLeftPct, estTopPct) = estimateCenteringPct(warpedBitmap)
@@ -361,13 +364,119 @@ object CardGeometryProcessor {
         return nonZero / total
     }
 
-    private fun detectCardCorners(gray: Mat): List<Point>? {
+    /**
+     * Two-stage card segmentation resilient to textured desk mats & metallic refractors:
+     * 1) LAB color-distance from outer perimeter background + HSV saturation foreground mask
+     *    with rotated minAreaRect quad extraction.
+     * 2) Multi-scale Canny contour fallback for white/light cards on clean dark surfaces.
+     */
+    private fun detectCardCorners(bgr: Mat, gray: Mat): List<Point>? {
+        detectByForegroundColorMask(bgr)?.let { return it }
+        return detectByCannyContours(gray)
+    }
+
+    private fun detectByForegroundColorMask(bgr: Mat): List<Point>? {
+        val h = bgr.rows()
+        val w = bgr.cols()
+        if (h < 80 || w < 80) return null
+
+        val lab = Mat()
+        Imgproc.cvtColor(bgr, lab, Imgproc.COLOR_BGR2Lab)
+        val lab32 = Mat()
+        lab.convertTo(lab32, CvType.CV_32FC3)
+
+        // Sample thin outer 4% border strip as background reference color
+        val borderMask = Mat.zeros(h, w, CvType.CV_8UC1)
+        val bx = (w * 0.04).toInt().coerceAtLeast(3)
+        val by = (h * 0.04).toInt().coerceAtLeast(3)
+        borderMask.submat(0, by, 0, w).setTo(org.opencv.core.Scalar(255.0))
+        borderMask.submat(h - by, h, 0, w).setTo(org.opencv.core.Scalar(255.0))
+        borderMask.submat(0, h, 0, bx).setTo(org.opencv.core.Scalar(255.0))
+        borderMask.submat(0, h, w - bx, w).setTo(org.opencv.core.Scalar(255.0))
+
+        val bgMean = Core.mean(lab32, borderMask)
+        val bgScalar = org.opencv.core.Scalar(bgMean.`val`[0], bgMean.`val`[1], bgMean.`val`[2])
+
+        val diff = Mat()
+        Core.absdiff(lab32, bgScalar, diff)
+        val channels = ArrayList<Mat>(3)
+        Core.split(diff, channels)
+
+        // Weighted LAB distance (emphasize chroma a/b so colored/gold cards pop off gray/black mats)
+        val dist = Mat()
+        val chroma = Mat()
+        Core.addWeighted(channels[1], 1.5, channels[2], 1.5, 0.0, chroma)
+        Core.addWeighted(channels[0], 0.8, chroma, 1.0, 0.0, dist)
+
+        val dist8 = Mat()
+        Core.normalize(dist, dist8, 0.0, 255.0, Core.NORM_MINMAX, CvType.CV_8UC1)
+        val blurred = Mat()
+        Imgproc.GaussianBlur(dist8, blurred, Size(7.0, 7.0), 0.0)
+        val fgMask = Mat()
+        Imgproc.threshold(blurred, fgMask, 0.0, 255.0, Imgproc.THRESH_BINARY or Imgproc.THRESH_OTSU)
+
+        // Close interior gaps (player portrait / dark text) and open small mat speckles
+        val closeKernel = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(19.0, 19.0))
+        val openKernel = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(9.0, 9.0))
+        Imgproc.morphologyEx(fgMask, fgMask, Imgproc.MORPH_CLOSE, closeKernel)
+        Imgproc.morphologyEx(fgMask, fgMask, Imgproc.MORPH_OPEN, openKernel)
+
+        val contours = mutableListOf<MatOfPoint>()
+        val hierarchy = Mat()
+        Imgproc.findContours(fgMask, contours, hierarchy, Imgproc.RETR_EXTERNAL, Imgproc.CHAIN_APPROX_SIMPLE)
+
+        val imgArea = h.toDouble() * w.toDouble()
+        var bestQuad: List<Point>? = null
+        var bestArea = 0.0
+
+        for (contour in contours) {
+            val area = Imgproc.contourArea(contour)
+            if (area < imgArea * 0.22 || area > imgArea * 0.94) continue
+            val contour2f = MatOfPoint2f(*contour.toArray())
+            val peri = Imgproc.arcLength(contour2f, true)
+            val approx = MatOfPoint2f()
+            Imgproc.approxPolyDP(contour2f, approx, 0.03 * peri, true)
+            val quad: List<Point> = if (approx.toList().size == 4) {
+                orderQuadPoints(approx.toList())
+            } else {
+                val rotRect = Imgproc.minAreaRect(contour2f)
+                val boxPts = Array(4) { Point() }
+                rotRect.points(boxPts)
+                orderQuadPoints(boxPts.toList())
+            }
+            if (isValidCardAspect(quad) && area > bestArea) {
+                bestArea = area
+                bestQuad = quad
+            }
+            contour2f.release()
+            approx.release()
+        }
+
+        lab.release()
+        lab32.release()
+        borderMask.release()
+        diff.release()
+        channels.forEach { it.release() }
+        dist.release()
+        chroma.release()
+        dist8.release()
+        blurred.release()
+        fgMask.release()
+        closeKernel.release()
+        openKernel.release()
+        hierarchy.release()
+        contours.forEach { it.release() }
+
+        return bestQuad
+    }
+
+    private fun detectByCannyContours(gray: Mat): List<Point>? {
         val blurred = Mat()
         val edges = Mat()
         Imgproc.GaussianBlur(gray, blurred, Size(5.0, 5.0), 0.0)
-        Imgproc.Canny(blurred, edges, 50.0, 150.0)
+        Imgproc.Canny(blurred, edges, 45.0, 140.0)
 
-        val kernel = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(5.0, 5.0))
+        val kernel = Imgproc.getStructuringElement(Imgproc.MORPH_RECT, Size(7.0, 7.0))
         Imgproc.dilate(edges, edges, kernel)
 
         val contours = mutableListOf<MatOfPoint>()
@@ -380,15 +489,18 @@ object CardGeometryProcessor {
 
         for (contour in contours) {
             val area = Imgproc.contourArea(contour)
-            if (area < imgArea * 0.25) continue
+            if (area < imgArea * 0.25 || area > imgArea * 0.94) continue
             val contour2f = MatOfPoint2f(*contour.toArray())
             val peri = Imgproc.arcLength(contour2f, true)
             val approx = MatOfPoint2f()
-            Imgproc.approxPolyDP(contour2f, approx, 0.02 * peri, true)
+            Imgproc.approxPolyDP(contour2f, approx, 0.025 * peri, true)
             val pts = approx.toList()
             if (pts.size == 4 && area > bestArea) {
-                bestArea = area
-                bestQuad = orderQuadPoints(pts)
+                val ordered = orderQuadPoints(pts)
+                if (isValidCardAspect(ordered)) {
+                    bestArea = area
+                    bestQuad = ordered
+                }
             }
             contour2f.release()
             approx.release()
@@ -400,7 +512,7 @@ object CardGeometryProcessor {
         hierarchy.release()
         contours.forEach { it.release() }
 
-        return bestQuad?.takeIf { isValidCardAspect(it) }
+        return bestQuad
     }
 
     private fun orderQuadPoints(pts: List<Point>): List<Point> {

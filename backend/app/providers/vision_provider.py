@@ -13,6 +13,7 @@ import httpx
 
 from app.config import Settings
 from app.models.schemas import CardIdentity, Sport
+from app.providers.gemini_client import call_gemini_json
 from app.providers.psa_provider import fetch_psa_cert
 from app.providers.web_verify_provider import verify_athlete_on_web
 from app.services.ocr_engine import SpatialOcrToken, extract_spatial_ocr, format_spatial_summary
@@ -72,7 +73,8 @@ _VLM_PROMPT = """Identify this Big-4 US sports card (BASEBALL, BASKETBALL, FOOTB
 Pay special attention to:
 - Back copyright footer for exact release year & manufacturer (do NOT use player birth year or stat table years)
 - Back top-left / top-right corner for the exact card number
-- Exact foil/parallel name (plus plausible parallel_candidates if lighting is ambiguous)
+- Visual foil / border color on the front (e.g., Gold Refractor, Silver Prizm, Blue Refractor, Sepia, X-Fractor, Base) combined with any serial numbering (/50, /99, /199) on the back
+- Provide plausible parallel_candidates if lighting makes exact foil shade ambiguous
 
 Return strictly valid JSON with keys:
 {
@@ -141,10 +143,10 @@ async def _identify_with_gemini(
     back_bytes: bytes | None,
     combined_hints: str,
     settings: Settings,
-) -> CardIdentity | None:
+) -> tuple[CardIdentity | None, str | None]:
     api_key = settings.gemini_api_key.strip()
     if not api_key:
-        return None
+        return None, None
 
     parts: list[dict[str, Any]] = [
         {"text": f"{_VLM_PROMPT}\nSpatial OCR hints:\n{combined_hints[:2200]}"},
@@ -165,26 +167,10 @@ async def _identify_with_gemini(
             }
         )
 
-    url = (
-        f"https://generativelanguage.googleapis.com/v1beta/models/"
-        f"{settings.gemini_model}:generateContent"
-    )
-    payload = {
-        "contents": [{"parts": parts}],
-        "generationConfig": {
-            "responseMimeType": "application/json",
-            "temperature": 0.1,
-        },
-    }
-    async with httpx.AsyncClient(timeout=25.0) as client:
-        resp = await client.post(url, params={"key": api_key}, json=payload)
-        if resp.status_code != 200:
-            return None
-        body = resp.json()
-
-    text = body["candidates"][0]["content"]["parts"][0]["text"]
-    parsed = json.loads(text)
-    return _identity_from_dict(parsed, f"gemini:{settings.gemini_model}+ppocr_v6", combined_hints)
+    parsed, model_used, err = await call_gemini_json(parts, settings, timeout=25.0)
+    if not parsed:
+        return None, err
+    return _identity_from_dict(parsed, f"gemini:{model_used}+ppocr_v6", combined_hints), None
 
 
 async def _identify_with_cardsight(
@@ -295,9 +281,11 @@ async def identify_card(
 
     if identified is None and front_bytes and settings.gemini_api_key.strip():
         try:
-            gemini_res = await _identify_with_gemini(front_bytes, back_bytes, combined_hints, settings)
+            gemini_res, gemini_err = await _identify_with_gemini(front_bytes, back_bytes, combined_hints, settings)
             if gemini_res:
                 identified = _merge_missing_fields(gemini_res, ocr_baseline)
+            elif gemini_err:
+                warnings.append(f"Gemini ID fallback ({gemini_err}); using PP-OCRv6.")
         except Exception as exc:
             warnings.append(f"Gemini API call failed ({type(exc).__name__}); falling back to PP-OCRv6.")
 

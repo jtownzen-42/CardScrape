@@ -115,6 +115,10 @@ fun CardScrapeApp(viewModel: CardScrapeViewModel = viewModel()) {
                     onUpdateIdentity = viewModel::updateIdentity,
                     onUpdateCenteringAndDefects = { c, d -> viewModel.updateCenteringAndDefects(c, d) },
                     onAiInspectCorners = viewModel::runAiCornerInspection,
+                    onRetakeSlot = { slot ->
+                        viewModel.selectScanSlot(slot)
+                        navController.popBackStack()
+                    },
                     onRefreshComps = viewModel::fetchMarketComps,
                     onUpdateManualPrices = viewModel::updateManualPrices,
                     onUpdateNotes = viewModel::updateNotes,

@@ -322,8 +322,8 @@ PARALLEL_KEYWORDS = [
 
 PARALLEL_PRESETS_BY_MAKER = {
     "Panini": ["Base", "Silver Prizm", "Holo", "Red White Blue", "Green Prizm", "Blue /199", "Gold /10"],
-    "Topps": ["Base", "Refractor", "Prism Refractor", "Sepia Refractor", "Pink Refractor", "Gold /50"],
-    "Bowman": ["Base", "Chrome", "Refractor", "Mojo Refractor", "Purple /250", "Gold /50"],
+    "Topps": ["Base", "Refractor", "Gold Refractor", "Prism Refractor", "Sepia Refractor", "Pink Refractor", "X-Fractor", "Gold /50"],
+    "Bowman": ["Base", "Chrome", "Refractor", "Gold Refractor", "Mojo Refractor", "Purple /250", "Gold /50"],
     "Upper Deck": ["Base", "Young Guns", "Canvas", "Exclusives /100", "Clear Cut", "High Gloss /10"],
 }
 
