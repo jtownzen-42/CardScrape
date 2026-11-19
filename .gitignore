@@ -1,0 +1,41 @@
+# Environment & BYOK secrets (NEVER commit real tokens)
+.env
+.env.*
+!.env.example
+backend/.byok_tokens.json
+backend/.comps_cache.db
+
+# Python / uv
+backend/.venv/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Android / Gradle
+android/local.properties
+android/.gradle/
+android/.idea/
+android/**/build/
+android/captures/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+*.jks
+*.keystore
+*.log
+
+# ML weights & datasets
+ml/weights/
+ml/datasets/
+*.pt
+*.onnx
+*.tflite
+
+# OS
+.DS_Store
+Thumbs.db
