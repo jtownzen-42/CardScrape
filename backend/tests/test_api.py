@@ -27,7 +27,8 @@ def test_providers_and_byok_token_masking(tmp_path: Path, monkeypatch) -> None:
     initial = client.get("/api/v1/providers")
     assert initial.status_code == 200
     providers = {p["id"]: p for p in initial.json()}
-    assert providers["offline_ocr_heuristic"]["status"] == "active_free"
+    assert providers["ppocr_v6_spatial"]["status"] == "active_free"
+    assert providers["wikipedia_athlete_verify"]["status"] == "active_free"
     assert providers["deep_links"]["status"] == "active_free"
 
     secret_val = "AIzaSyTestSecretKey9876"

@@ -112,12 +112,20 @@ def get_provider_statuses(settings: Settings) -> list[ProviderStatus]:
     """Return safe, masked status metadata for every provider slot."""
     statuses = [
         ProviderStatus(
-            id="offline_ocr_heuristic",
-            label="Offline Big-4 OCR Parser",
+            id="ppocr_v6_spatial",
+            label="RapidOCR PP-OCRv6 Spatial Engine (ONNX)",
+            category="identification",
+            status="active_free",
+            cost_tier="$0/mo (local)",
+            notes="Multi-pass PaddleOCR v6 + CLAHE foil contrast + back corner/footer upscaling + RapidFuzz Big-4 lexicon.",
+        ),
+        ProviderStatus(
+            id="wikipedia_athlete_verify",
+            label="Wikipedia Athlete & Sport Verifier",
             category="identification",
             status="active_free",
             cost_tier="$0/mo",
-            notes="Built-in heuristic parser using on-device ML Kit OCR + barcode hints.",
+            notes="Canonicalizes OCR player spellings and confirms MLB/NBA/NFL/NHL sport via free MediaWiki API.",
         ),
         ProviderStatus(
             id="local_vlm",

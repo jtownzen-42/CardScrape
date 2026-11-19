@@ -80,6 +80,7 @@ def build_free_deep_links(identity: CardIdentity) -> dict[str, str]:
         "ebay_sold_psa9": (
             f"https://www.ebay.com/sch/i.html?_nkw={encoded_psa9}&LH_Sold=1&LH_Complete=1&_sop=13"
         ),
+        "tcdb_checklist": f"https://www.tcdb.com/Search.cfm?SearchCategory=All&cx=partner-pub-2387250451295121%3Ahes0ib-44xp&cof=FORID%3A10&ie=ISO-8859-1&q={encoded_base}",
     }
 
 

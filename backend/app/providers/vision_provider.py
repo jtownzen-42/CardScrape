@@ -1,10 +1,12 @@
-"""Card identification cascade: PSA Cert -> Local VLM -> Gemini -> CardSight -> Offline OCR."""
+"""Card identification cascade:
+PSA Cert -> PP-OCRv6 Spatial Extraction -> Local VLM / Gemini / CardSight -> Big-4 Knowledge Parser + Free Web Verification.
+"""
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
-import re
 from typing import Any
 
 import httpx
@@ -12,175 +14,17 @@ import httpx
 from app.config import Settings
 from app.models.schemas import CardIdentity, Sport
 from app.providers.psa_provider import fetch_psa_cert
-
-MAKER_PATTERNS = [
-    ("Topps", r"\btopps\b"),
-    ("Bowman", r"\bbowman\b"),
-    ("Panini", r"\bpanini\b"),
-    ("Upper Deck", r"\bupper\s*deck\b"),
-    ("Fleer", r"\bfleer\b"),
-    ("Donruss", r"\bdonruss\b"),
-    ("Score", r"\bscore\b"),
-    ("SkyBox", r"\bskybox\b"),
-    ("O-Pee-Chee", r"\bo-?pee-?chee\b"),
-    ("Leaf", r"\bleaf\b"),
-]
-
-SET_PATTERNS = [
-    ("Prizm", r"\bprizm\b"),
-    ("Optic", r"\boptic\b"),
-    ("Topps Chrome", r"\btopps\s+chrome\b"),
-    ("Bowman Chrome", r"\bbowman\s+chrome\b"),
-    ("Select", r"\bselect\b"),
-    ("Mosaic", r"\bmosaic\b"),
-    ("Young Guns", r"\byoung\s+guns\b"),
-    ("Series 1", r"\bseries\s*1\b"),
-    ("Series 2", r"\bseries\s*2\b"),
-    ("Update", r"\bupdate\b"),
-    ("Heritage", r"\bheritage\b"),
-    ("Stadium Club", r"\bstadium\s+club\b"),
-    ("SP Authentic", r"\bsp\s+authentic\b"),
-    ("Rated Rookie", r"\brated\s+rookie\b"),
-    ("Finest", r"\bfinest\b"),
-    ("National Treasures", r"\bnational\s+treasures\b"),
-]
-
-SPORT_KEYWORDS: dict[Sport, tuple[str, ...]] = {
-    Sport.BASEBALL: (
-        "mlb", "baseball", "pitcher", "outfield", "infield", "shortstop", "catcher",
-        "home run", "batting", "rbi", "era", "yankees", "dodgers", "red sox", "cubs",
-        "braves", "astros", "phillies", "mets", "cardinals", "orioles", "padres",
-    ),
-    Sport.BASKETBALL: (
-        "nba", "basketball", "guard", "forward", "center", "rebounds", "assists",
-        "3-pt", "lakers", "celtics", "warriors", "bulls", "knicks", "spurs",
-        "bucks", "heat", "nuggets", "mavericks", "76ers",
-    ),
-    Sport.FOOTBALL: (
-        "nfl", "football", "quarterback", "wide receiver", "running back", "tight end",
-        "linebacker", "touchdown", "passing yds", "rushing", "chiefs", "cowboys",
-        "49ers", "eagles", "packers", "bills", "ravens", "steelers", "lions",
-    ),
-    Sport.HOCKEY: (
-        "nhl", "hockey", "young guns", "o-pee-chee", "o pee chee", "defenseman",
-        "left wing", "right wing", "goalie", "goals", "maple leafs", "bruins",
-        "canadiens", "oilers", "rangers", "blackhawks", "penguins", "avalanche",
-    ),
-}
-
-PARALLEL_PRESETS_BY_MAKER = {
-    "Panini": ["Base", "Silver Prizm", "Holo", "Red White Blue", "Green Prizm", "Blue /199", "Gold /10"],
-    "Topps": ["Base", "Refractor", "Prism Refractor", "Sepia Refractor", "Pink Refractor", "Gold /50"],
-    "Bowman": ["Base", "Chrome", "Refractor", "Mojo Refractor", "Purple /250", "Gold /50"],
-    "Upper Deck": ["Base", "Young Guns", "Canvas", "Exclusives /100", "Clear Cut", "High Gloss /10"],
-}
-
-
-def _guess_sport(text: str) -> Sport:
-    lowered = text.lower()
-    scores = {
-        sport: sum(1 for kw in kws if kw in lowered)
-        for sport, kws in SPORT_KEYWORDS.items()
-    }
-    best_sport, best_score = max(scores.items(), key=lambda item: item[1])
-    return best_sport if best_score > 0 else Sport.UNKNOWN
-
-
-def _extract_player_candidate(lines: list[str], maker: str, set_name: str) -> str:
-    skip_words = {
-        "rookie", "rc", "panini", "topps", "bowman", "upper", "deck", "fleer",
-        "donruss", "prizm", "optic", "chrome", "select", "mosaic", "official",
-        "mlb", "nba", "nfl", "nhl", "tm", "inc", "printed", "usa", "card",
-    }
-    for line in lines:
-        cleaned = re.sub(r"[^A-Za-z\s\.\-']", " ", line).strip()
-        words = [w for w in cleaned.split() if len(w) > 1]
-        if 2 <= len(words) <= 4:
-            lowered_words = {w.lower() for w in words}
-            if lowered_words & skip_words:
-                continue
-            if maker and maker.lower() in cleaned.lower():
-                continue
-            if set_name and set_name.lower() in cleaned.lower():
-                continue
-            return " ".join(w.title() for w in words)
-    return ""
+from app.providers.web_verify_provider import verify_athlete_on_web
+from app.services.ocr_engine import SpatialOcrToken, extract_spatial_ocr, format_spatial_summary
+from app.services.sports_knowledge import parse_sports_card_from_ocr
 
 
 def parse_ocr_fallback(ocr_text: str, slab_cert: str | None = None) -> CardIdentity:
-    """Offline $0/mo Big-4 sports card heuristic parser from on-device OCR text."""
-    lines = [ln.strip() for ln in ocr_text.splitlines() if ln.strip()]
-    joined = " ".join(lines)
-
-    # Extract realistic modern/vintage sports card year (1948-2026), preferring copyright lines
-    year_match = re.search(r"(?:©|copyright|\(c\))?\s*(19[4-9]\d|20[0-2]\d)\b", joined, re.IGNORECASE)
-    year = int(year_match.group(1)) if year_match else None
-
-    maker = ""
-    for canonical, pattern in MAKER_PATTERNS:
-        if re.search(pattern, joined, re.IGNORECASE):
-            maker = canonical
-            break
-
-    set_name = ""
-    for canonical, pattern in SET_PATTERNS:
-        if re.search(pattern, joined, re.IGNORECASE):
-            set_name = canonical
-            break
-    if not set_name and maker == "Panini" and "donruss" in joined.lower():
-        set_name = "Donruss"
-
-    # Card number patterns like "#123", "No. 201", "RC-45", "US110"
-    card_number = ""
-    num_match = re.search(
-        r"(?:#|no\.?\s*)([A-Z]{0,4}-?\d{1,4}[A-Z]?)\b",
-        joined,
-        re.IGNORECASE,
-    )
-    if num_match:
-        card_number = num_match.group(1).upper()
-
-    serial_match = re.search(r"\b(\d{1,4}\s*/\s*\d{1,4})\b", joined)
-    serial_numbered = serial_match.group(1).replace(" ", "") if serial_match else None
-
-    is_rookie = bool(re.search(r"\b(rc|rookie|young\s+guns|rated\s+rookie|1st\s+bowman)\b", joined, re.IGNORECASE))
-    is_auto = bool(re.search(r"\b(autograph|auto|certified\s+autograph)\b", joined, re.IGNORECASE))
-    is_relic = bool(re.search(r"\b(patch|jersey|relic|memorabilia)\b", joined, re.IGNORECASE))
-
-    sport = _guess_sport(joined)
-    player_name = _extract_player_candidate(lines, maker, set_name)
-
-    candidates = list(PARALLEL_PRESETS_BY_MAKER.get(maker, ["Base", "Refractor / Silver", "Numbered Parallel"]))
-    if serial_numbered and f"Numbered /{serial_numbered.split('/')[-1]}" not in candidates:
-        candidates.insert(1, f"Numbered /{serial_numbered.split('/')[-1]}")
-
-    confidence = 0.25
-    if player_name:
-        confidence += 0.20
-    if year:
-        confidence += 0.15
-    if maker:
-        confidence += 0.15
-    if card_number:
-        confidence += 0.15
-
-    return CardIdentity(
-        player_name=player_name,
-        sport=sport,
-        year=year,
-        maker=maker,
-        set_name=set_name,
-        card_number=card_number,
-        parallel=candidates[0],
-        parallel_candidates=candidates,
-        serial_numbered=serial_numbered,
-        is_rookie=is_rookie,
-        is_auto=is_auto,
-        is_relic=is_relic,
+    """Offline $0/mo Big-4 sports card parser from plain OCR text."""
+    return parse_sports_card_from_ocr(
+        spatial_tokens=[],
+        mlkit_ocr_text=ocr_text,
         slab_cert=slab_cert,
-        confidence=round(min(0.90, confidence), 2),
-        source_provider="offline_ocr_heuristic",
-        raw_ocr_text=ocr_text.strip(),
     )
 
 
@@ -218,13 +62,18 @@ def _identity_from_dict(data: dict[str, Any], provider: str, raw_ocr_text: str) 
         is_relic=bool(data.get("is_relic", False)),
         slab_grader=data.get("slab_grader"),
         slab_cert=data.get("slab_cert"),
-        confidence=float(data.get("confidence", 0.85)),
+        confidence=float(data.get("confidence", 0.88)),
         source_provider=provider,
         raw_ocr_text=raw_ocr_text,
     )
 
 
-_VLM_PROMPT = """Identify this Big-4 US sports card (BASEBALL, BASKETBALL, FOOTBALL, or HOCKEY) from the provided front/back image(s) and OCR hints.
+_VLM_PROMPT = """Identify this Big-4 US sports card (BASEBALL, BASKETBALL, FOOTBALL, or HOCKEY) from the provided front/back image(s) and high-accuracy PP-OCRv6 spatial text hints.
+Pay special attention to:
+- Back copyright footer for exact release year & manufacturer (do NOT use player birth year or stat table years)
+- Back top-left / top-right corner for the exact card number
+- Exact foil/parallel name (plus plausible parallel_candidates if lighting is ambiguous)
+
 Return strictly valid JSON with keys:
 {
   "player_name": string,
@@ -249,7 +98,7 @@ Return strictly valid JSON with keys:
 async def _identify_with_local_vlm(
     front_bytes: bytes,
     back_bytes: bytes | None,
-    ocr_text: str,
+    combined_hints: str,
     settings: Settings,
 ) -> CardIdentity | None:
     base_url = settings.local_vlm_base_url.strip().rstrip("/")
@@ -257,7 +106,7 @@ async def _identify_with_local_vlm(
         return None
 
     content: list[dict[str, Any]] = [
-        {"type": "text", "text": f"{_VLM_PROMPT}\nOCR hints:\n{ocr_text[:1200]}"},
+        {"type": "text", "text": f"{_VLM_PROMPT}\nSpatial OCR hints:\n{combined_hints[:2200]}"},
         {
             "type": "image_url",
             "image_url": {"url": f"data:image/jpeg;base64,{base64.b64encode(front_bytes).decode()}"},
@@ -284,13 +133,13 @@ async def _identify_with_local_vlm(
         data = resp.json()
     text = data["choices"][0]["message"]["content"]
     parsed = json.loads(text)
-    return _identity_from_dict(parsed, "local_vlm", ocr_text)
+    return _identity_from_dict(parsed, "local_vlm+ppocr_v6", combined_hints)
 
 
 async def _identify_with_gemini(
     front_bytes: bytes,
     back_bytes: bytes | None,
-    ocr_text: str,
+    combined_hints: str,
     settings: Settings,
 ) -> CardIdentity | None:
     api_key = settings.gemini_api_key.strip()
@@ -298,7 +147,7 @@ async def _identify_with_gemini(
         return None
 
     parts: list[dict[str, Any]] = [
-        {"text": f"{_VLM_PROMPT}\nOCR hints:\n{ocr_text[:1200]}"},
+        {"text": f"{_VLM_PROMPT}\nSpatial OCR hints:\n{combined_hints[:2200]}"},
         {
             "inline_data": {
                 "mime_type": "image/jpeg",
@@ -335,12 +184,12 @@ async def _identify_with_gemini(
 
     text = body["candidates"][0]["content"]["parts"][0]["text"]
     parsed = json.loads(text)
-    return _identity_from_dict(parsed, f"gemini:{settings.gemini_model}", ocr_text)
+    return _identity_from_dict(parsed, f"gemini:{settings.gemini_model}+ppocr_v6", combined_hints)
 
 
 async def _identify_with_cardsight(
     front_bytes: bytes,
-    ocr_text: str,
+    combined_hints: str,
     settings: Settings,
 ) -> CardIdentity | None:
     api_key = settings.cardsight_api_key.strip()
@@ -373,7 +222,26 @@ async def _identify_with_cardsight(
             "confidence": top.get("confidence", 0.9),
         },
         "cardsight_ai",
-        ocr_text,
+        combined_hints,
+    )
+
+
+def _merge_missing_fields(primary: CardIdentity, fallback: CardIdentity) -> CardIdentity:
+    """Fill any blank fields on a VLM/API result using our deterministic PP-OCRv6 parse."""
+    return primary.model_copy(
+        update={
+            "player_name": primary.player_name or fallback.player_name,
+            "sport": primary.sport if primary.sport != Sport.UNKNOWN else fallback.sport,
+            "team": primary.team or fallback.team,
+            "year": primary.year or fallback.year,
+            "maker": primary.maker or fallback.maker,
+            "set_name": primary.set_name or fallback.set_name,
+            "card_number": primary.card_number or fallback.card_number,
+            "serial_numbered": primary.serial_numbered or fallback.serial_numbered,
+            "is_rookie": primary.is_rookie or fallback.is_rookie,
+            "is_auto": primary.is_auto or fallback.is_auto,
+            "is_relic": primary.is_relic or fallback.is_relic,
+        }
     )
 
 
@@ -383,10 +251,12 @@ async def identify_card(
     ocr_text: str,
     slab_cert: str | None,
     settings: Settings,
+    enable_web_verify: bool = True,
 ) -> tuple[CardIdentity, list[str]]:
-    """Run BYOK identification cascade and always return a structured identity."""
+    """Run state-of-the-art PP-OCRv6 + BYOK vision cascade + free Wikipedia athlete check."""
     warnings: list[str] = []
 
+    # 1. Instant verified cert lookup for already-slabbed PSA cards
     if slab_cert and settings.psa_api_token.strip():
         try:
             psa_result = await fetch_psa_cert(slab_cert, settings.psa_api_token)
@@ -395,33 +265,59 @@ async def identify_card(
         except Exception as exc:
             warnings.append(f"PSA cert lookup failed ({type(exc).__name__}); falling back.")
 
+    # 2. Run local PP-OCRv6 spatial multi-pass OCR (front + back) off the event loop
+    spatial_tokens: list[SpatialOcrToken] = []
+    try:
+        if front_bytes:
+            spatial_tokens.extend(await asyncio.to_thread(extract_spatial_ocr, front_bytes, "front"))
+        if back_bytes:
+            spatial_tokens.extend(await asyncio.to_thread(extract_spatial_ocr, back_bytes, "back"))
+    except Exception as exc:
+        warnings.append(f"PP-OCRv6 local pass skipped ({type(exc).__name__}); using on-device ML Kit OCR.")
+
+    spatial_summary = format_spatial_summary(spatial_tokens)
+    combined_hints = "\n".join(p for p in [spatial_summary, ocr_text.strip()] if p)
+    ocr_baseline = parse_sports_card_from_ocr(
+        spatial_tokens=spatial_tokens,
+        mlkit_ocr_text=ocr_text,
+        slab_cert=slab_cert,
+    )
+
+    # 3. Optional BYOK / Local VLM enrichment (fed with both images AND spatial PP-OCRv6 hints)
+    identified: CardIdentity | None = None
     if front_bytes and settings.local_vlm_base_url.strip():
         try:
-            local_res = await _identify_with_local_vlm(front_bytes, back_bytes, ocr_text, settings)
+            local_res = await _identify_with_local_vlm(front_bytes, back_bytes, combined_hints, settings)
             if local_res:
-                return local_res, warnings
+                identified = _merge_missing_fields(local_res, ocr_baseline)
         except Exception as exc:
-            warnings.append(f"Local VLM unreachable ({type(exc).__name__}); falling back.")
+            warnings.append(f"Local VLM unreachable ({type(exc).__name__}); falling back to PP-OCRv6.")
 
-    if front_bytes and settings.gemini_api_key.strip():
+    if identified is None and front_bytes and settings.gemini_api_key.strip():
         try:
-            gemini_res = await _identify_with_gemini(front_bytes, back_bytes, ocr_text, settings)
+            gemini_res = await _identify_with_gemini(front_bytes, back_bytes, combined_hints, settings)
             if gemini_res:
-                return gemini_res, warnings
+                identified = _merge_missing_fields(gemini_res, ocr_baseline)
         except Exception as exc:
-            warnings.append(f"Gemini API call failed ({type(exc).__name__}); falling back.")
+            warnings.append(f"Gemini API call failed ({type(exc).__name__}); falling back to PP-OCRv6.")
 
-    if front_bytes and settings.cardsight_api_key.strip():
+    if identified is None and front_bytes and settings.cardsight_api_key.strip():
         try:
-            cs_res = await _identify_with_cardsight(front_bytes, ocr_text, settings)
+            cs_res = await _identify_with_cardsight(front_bytes, combined_hints, settings)
             if cs_res:
-                return cs_res, warnings
+                identified = _merge_missing_fields(cs_res, ocr_baseline)
         except Exception as exc:
-            warnings.append(f"CardSight API failed ({type(exc).__name__}); falling back.")
+            warnings.append(f"CardSight API failed ({type(exc).__name__}); falling back to PP-OCRv6.")
 
-    if not settings.gemini_api_key.strip() and not settings.local_vlm_base_url.strip():
-        warnings.append(
-            "Running in $0 offline OCR mode. Verify/edit fields or add a free Gemini/Local VLM token in Settings for automatic photo ID."
-        )
+    if identified is None:
+        identified = ocr_baseline
+        if not settings.gemini_api_key.strip() and not settings.local_vlm_base_url.strip():
+            warnings.append(
+                "Identified via local $0 PP-OCRv6 + Big-4 parser. Add a free Gemini key or Local VLM in Settings for visual parallel detection."
+            )
 
-    return parse_ocr_fallback(ocr_text, slab_cert=slab_cert), warnings
+    # 4. Free Wikipedia athlete name/sport canonicalization ($0/mo)
+    if enable_web_verify and identified.player_name:
+        identified = await verify_athlete_on_web(identified)
+
+    return identified, warnings
