@@ -124,3 +124,22 @@ def test_grade_market_and_roi_endpoints(tmp_path: Path, monkeypatch) -> None:
     )
     assert roi_resp.status_code == 200
     assert roi_resp.json()["verdict"] == "GRADE_IT"
+
+
+def test_catalog_stats_and_default_rx5700xt_vlm_model(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(config, "BYOK_STORE_PATH", tmp_path / "empty.json")
+    monkeypatch.delenv("LOCAL_VLM_MODEL", raising=False)
+    monkeypatch.delenv("LOCAL_VLM_BASE_URL", raising=False)
+
+    providers_resp = client.get("/api/v1/providers")
+    assert providers_resp.status_code == 200
+    providers = {p["id"]: p for p in providers_resp.json()}
+    assert "qwen3-vl:4b" in providers["local_vlm"]["notes"]
+    assert "OLLAMA_VULKAN=1" in providers["local_vlm"]["notes"]
+
+    stats_resp = client.get("/api/v1/catalog/stats")
+    assert stats_resp.status_code == 200
+    stats = stats_resp.json()
+    assert "available" in stats
+    assert "total_players" in stats
+    assert set(stats["by_sport"].keys()) == {"BASEBALL", "BASKETBALL", "FOOTBALL", "HOCKEY"}

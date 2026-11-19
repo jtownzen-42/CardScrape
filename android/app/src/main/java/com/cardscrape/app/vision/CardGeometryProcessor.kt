@@ -207,7 +207,14 @@ object CardGeometryProcessor {
         val (estLeftPct, estTopPct) = estimateCenteringPct(warpedBitmap)
 
         saveJpeg(warpedBitmap, mainFile)
-        val cornerCrops = sliceCornerCrops(warpedBitmap, cardsDir, "${slotTag}_${ts}")
+        // Extract automatic fallback corner crops from the FULL-RESOLUTION ROI bitmap
+        // (mapping detected quad corners when perspective-warped) instead of downscaled 750x1050.
+        val cornerCrops = sliceCornerCrops(
+            bitmap = if (corners != null) roiBitmap else tightGuideBitmap,
+            dir = cardsDir,
+            prefix = "${slotTag}_${ts}",
+            quadCorners = corners,
+        )
 
         return ProcessedCardImage(
             flattenedBitmap = warpedBitmap,
@@ -531,22 +538,83 @@ object CardGeometryProcessor {
         return ratio in 0.55..0.88
     }
 
-    private fun sliceCornerCrops(bitmap: Bitmap, dir: File, prefix: String): List<String> {
-        val w = bitmap.width
-        val h = bitmap.height
-        val cropW = (w * 0.22f).toInt().coerceIn(80, w / 2)
-        val cropH = (h * 0.18f).toInt().coerceIn(80, h / 2)
-        val coords = listOf(
-            "tl" to Pair(0, 0),
-            "tr" to Pair(w - cropW, 0),
-            "br" to Pair(w - cropW, h - cropH),
-            "bl" to Pair(0, h - cropH),
+    internal data class CornerCropRect(
+        val tag: String,
+        val x: Int,
+        val y: Int,
+        val width: Int,
+        val height: Int,
+    )
+
+    /**
+     * Pure coordinate mapper for extracting full-resolution corner crops around detected
+     * quad corners [tl, tr, br, bl] in ROI bitmap space (preserving macro fidelity rather
+     * than cropping from the downscaled 750x1050 warped card).
+     */
+    internal fun computeFullResCornerCropRects(
+        roiWidth: Int,
+        roiHeight: Int,
+        quadCorners: List<Pair<Double, Double>>?,
+    ): List<CornerCropRect> {
+        if (roiWidth <= 0 || roiHeight <= 0) return emptyList()
+        if (quadCorners == null || quadCorners.size != 4) {
+            val cropW = (roiWidth * 0.22f).toInt().coerceIn(80.coerceAtMost(roiWidth), (roiWidth / 2).coerceAtLeast(1))
+            val cropH = (roiHeight * 0.18f).toInt().coerceIn(80.coerceAtMost(roiHeight), (roiHeight / 2).coerceAtLeast(1))
+            return listOf(
+                CornerCropRect("tl", 0, 0, cropW, cropH),
+                CornerCropRect("tr", (roiWidth - cropW).coerceAtLeast(0), 0, cropW, cropH),
+                CornerCropRect("br", (roiWidth - cropW).coerceAtLeast(0), (roiHeight - cropH).coerceAtLeast(0), cropW, cropH),
+                CornerCropRect("bl", 0, (roiHeight - cropH).coerceAtLeast(0), cropW, cropH),
+            )
+        }
+
+        val (tl, tr, br, bl) = quadCorners
+        val topW = hypot(tr.first - tl.first, tr.second - tl.second)
+        val botW = hypot(br.first - bl.first, br.second - bl.second)
+        val leftH = hypot(bl.first - tl.first, bl.second - tl.second)
+        val rightH = hypot(br.first - tr.first, br.second - tr.second)
+        val cardW = (topW + botW) / 2.0
+        val cardH = (leftH + rightH) / 2.0
+
+        val maxW = (roiWidth / 2).coerceAtLeast(1)
+        val maxH = (roiHeight / 2).coerceAtLeast(1)
+        val cropW = (cardW * 0.24).toInt().coerceIn(120.coerceAtMost(maxW), maxW)
+        val cropH = (cardH * 0.20).toInt().coerceIn(120.coerceAtMost(maxH), maxH)
+
+        // Include ~15% outer margin beyond the corner apex so the full corner tip + border edge stay intact
+        val specs = listOf(
+            Triple("tl", tl, Pair(0.15, 0.15)),
+            Triple("tr", tr, Pair(0.85, 0.15)),
+            Triple("br", br, Pair(0.85, 0.85)),
+            Triple("bl", bl, Pair(0.15, 0.85)),
         )
-        return coords.mapNotNull { (tag, origin) ->
+        return specs.map { (tag, pt, anchor) ->
+            val rawX = (pt.first - cropW * anchor.first).toInt()
+            val rawY = (pt.second - cropH * anchor.second).toInt()
+            val x = rawX.coerceIn(0, (roiWidth - cropW).coerceAtLeast(0))
+            val y = rawY.coerceIn(0, (roiHeight - cropH).coerceAtLeast(0))
+            val actualW = cropW.coerceAtMost(roiWidth - x).coerceAtLeast(1)
+            val actualH = cropH.coerceAtMost(roiHeight - y).coerceAtLeast(1)
+            CornerCropRect(tag, x, y, actualW, actualH)
+        }
+    }
+
+    private fun sliceCornerCrops(
+        bitmap: Bitmap,
+        dir: File,
+        prefix: String,
+        quadCorners: List<Point>? = null,
+    ): List<String> {
+        val rects = computeFullResCornerCropRects(
+            roiWidth = bitmap.width,
+            roiHeight = bitmap.height,
+            quadCorners = quadCorners?.map { it.x to it.y },
+        )
+        return rects.mapNotNull { rect ->
             runCatching {
-                val crop = Bitmap.createBitmap(bitmap, origin.first, origin.second, cropW, cropH)
-                val outFile = File(dir, "${prefix}_${tag}.jpg")
-                saveJpeg(crop, outFile, quality = 94)
+                val crop = Bitmap.createBitmap(bitmap, rect.x, rect.y, rect.width, rect.height)
+                val outFile = File(dir, "${prefix}_${rect.tag}.jpg")
+                saveJpeg(crop, outFile, quality = 95)
                 outFile.absolutePath
             }.getOrNull()
         }

@@ -58,21 +58,40 @@ object CenteringCalculator {
     fun bgsCenteringCeiling(frontWorst: Double, backWorst: Double, hasBack: Boolean = true): String {
         val effectiveBack = if (hasBack) backWorst else 50.0
         return when {
-            frontWorst <= 50.5 && effectiveBack <= 50.5 -> "BGS 10 (Black Label)"
-            frontWorst <= 60.0 && effectiveBack <= 65.0 -> "BGS 9.5 (Gem Mint)"
-            frontWorst <= 65.0 && effectiveBack <= 70.0 -> "BGS 9.0 (Mint)"
-            frontWorst <= 70.0 -> "BGS 8.5 (NM-MT+)"
-            frontWorst <= 75.0 -> "BGS 8.0 (NM-MT)"
+            frontWorst <= 50.5 && effectiveBack <= 55.0 -> "BGS 10 (Black Label)"
+            frontWorst <= 52.0 && effectiveBack <= 55.0 -> "BGS 10 (Pristine)"
+            frontWorst <= 55.0 && effectiveBack <= 60.0 -> "BGS 9.5 (Gem Mint)"
+            frontWorst <= 60.0 && effectiveBack <= 70.0 -> "BGS 9.0 (Mint)"
+            frontWorst <= 65.0 && effectiveBack <= 75.0 -> "BGS 8.5 (NM-MT+)"
+            frontWorst <= 70.0 -> "BGS 8.0 (NM-MT)"
             else -> "BGS <=7.5"
         }
+    }
+
+    /**
+     * Official Beckett (BGS) lowest-subgrade +0.5 anchor rule:
+     * Final overall grade cannot exceed the lowest of the 4 subgrades by more than +0.5
+     * (e.g., 10 / 10 / 10 / 8.5 -> capped at 9.0; cannot hit 9.5 if any subgrade < 9.0).
+     */
+    fun bgsOverallWithAnchorRule(
+        centering: Double,
+        corners: Double,
+        edges: Double,
+        surface: Double,
+    ): Double {
+        val subs = listOf(centering, corners, edges, surface)
+        val minSub = subs.min()
+        val avg = subs.average()
+        val roundedHalf = round(avg * 2.0) / 2.0
+        return min(roundedHalf, minSub + 0.5).coerceIn(1.0, 10.0)
     }
 
     fun cgcCenteringCeiling(frontWorst: Double, backWorst: Double, hasBack: Boolean = true): String {
         val effectiveBack = if (hasBack) backWorst else 50.0
         return when {
-            frontWorst <= 55.0 && effectiveBack <= 75.0 -> "CGC 10 (Pristine)"
-            frontWorst <= 60.0 && effectiveBack <= 75.0 -> "CGC 10 (Gem Mint)"
-            frontWorst <= 62.0 && effectiveBack <= 80.0 -> "CGC 9.5 (Mint+)"
+            frontWorst <= 50.5 && effectiveBack <= 55.0 -> "CGC 10 (Pristine)"
+            frontWorst <= 55.0 && effectiveBack <= 75.0 -> "CGC 10 (Gem Mint)"
+            frontWorst <= 60.0 && effectiveBack <= 80.0 -> "CGC 9.5 (Mint+)"
             frontWorst <= 65.0 -> "CGC 9.0 (Mint)"
             frontWorst <= 70.0 -> "CGC 8.5 (NM-MT+)"
             else -> "CGC <=8.0"
@@ -82,12 +101,24 @@ object CenteringCalculator {
     fun sgcCenteringCeiling(frontWorst: Double, backWorst: Double, hasBack: Boolean = true): String {
         val effectiveBack = if (hasBack) backWorst else 50.0
         return when {
-            frontWorst <= 52.0 && effectiveBack <= 70.0 -> "SGC 10 (Pristine)"
-            frontWorst <= 55.0 && effectiveBack <= 75.0 -> "SGC 10 (Gem Mint)"
-            frontWorst <= 60.0 && effectiveBack <= 80.0 -> "SGC 9.5 (Mint+)"
-            frontWorst <= 65.0 -> "SGC 9.0 (Mint)"
-            frontWorst <= 70.0 -> "SGC 8.5 (NM-MT+)"
+            frontWorst <= 50.5 && effectiveBack <= 50.5 -> "SGC 10 (Pristine)"
+            frontWorst <= 55.0 && effectiveBack <= 55.0 -> "SGC 10 (Gem Mint)"
+            frontWorst <= 55.0 && effectiveBack <= 65.0 -> "SGC 9.5 (Mint+)"
+            frontWorst <= 60.0 && effectiveBack <= 75.0 -> "SGC 9.0 (Mint)"
+            frontWorst <= 65.0 -> "SGC 8.5 (NM-MT+)"
             else -> "SGC <=8.0"
+        }
+    }
+
+    fun tagCenteringCeiling(frontWorst: Double, backWorst: Double, hasBack: Boolean = true): String {
+        val effectiveBack = if (hasBack) backWorst else 50.0
+        return when {
+            frontWorst <= 51.0 && effectiveBack <= 55.0 -> "TAG 10 (Pristine)"
+            frontWorst <= 55.0 && effectiveBack <= 70.0 -> "TAG 10 (Gem Mint)"
+            frontWorst <= 60.0 && effectiveBack <= 75.0 -> "TAG 9 (Mint)"
+            frontWorst <= 65.0 && effectiveBack <= 80.0 -> "TAG 8 (NM-MT)"
+            frontWorst <= 70.0 -> "TAG 7 (NM)"
+            else -> "TAG <=6"
         }
     }
 
@@ -179,6 +210,15 @@ object CenteringCalculator {
         if (!defects.hasRakingLight) {
             notes += "Flat lighting only: add a 15 deg raking-light shot to surface hairline scratches."
         }
+        val bgsAnchored = bgsOverallWithAnchorRule(
+            centering = centeringScore,
+            corners = defects.cornersScore,
+            edges = defects.edgesScore,
+            surface = defects.surfaceScore,
+        )
+        if (min(centeringScore, minPhysical) <= 8.5) {
+            notes += "BGS anchor rule (lowest subgrade +0.5) caps Beckett overall at ${"%.1f".format(bgsAnchored)}."
+        }
         notes += defects.detectedIssues
 
         val confidence = when {
@@ -199,6 +239,7 @@ object CenteringCalculator {
                 "BGS" to bgsCenteringCeiling(frontWorst, backWorst, centering.hasBackMeasurement),
                 "CGC" to cgcCenteringCeiling(frontWorst, backWorst, centering.hasBackMeasurement),
                 "SGC" to sgcCenteringCeiling(frontWorst, backWorst, centering.hasBackMeasurement),
+                "TAG" to tagCenteringCeiling(frontWorst, backWorst, centering.hasBackMeasurement),
             ),
         )
 
@@ -214,6 +255,45 @@ object CenteringCalculator {
             confidence = confidence,
             notes = notes,
         )
+    }
+
+    private fun netAfterSellingFees(
+        grossUsd: Double,
+        sellingFeePct: Double,
+        personalCollectionHold: Boolean,
+    ): Double {
+        if (personalCollectionHold || grossUsd <= 0.0) return grossUsd
+        val variableFee = if (grossUsd <= 7500.0) {
+            grossUsd * sellingFeePct
+        } else {
+            7500.0 * sellingFeePct + (grossUsd - 7500.0) * 0.0235
+        }
+        val fixedOrderFee = if (grossUsd > 10.0) 0.40 else 0.30
+        return max(0.0, grossUsd - variableFee - fixedOrderFee)
+    }
+
+    private fun expectedGradingFeeForTier(
+        tier: GraderTierFee,
+        allFees: List<GraderTierFee>,
+        outcomeProbValues: List<Pair<Double, Double>>,
+    ): Double {
+        // TAG (and any tier with null maxDeclaredValueUsd) has zero post-grade value upcharges
+        val mdv = tier.maxDeclaredValueUsd ?: return tier.feeUsd
+        val sameGraderTiers = allFees
+            .filter { it.grader.equals(tier.grader, ignoreCase = true) }
+            .sortedBy { it.feeUsd }
+
+        fun feeForValue(outcomeVal: Double): Double {
+            if (outcomeVal <= mdv) return tier.feeUsd
+            val eligible = sameGraderTiers.firstOrNull { candidate ->
+                candidate.feeUsd >= tier.feeUsd &&
+                    (candidate.maxDeclaredValueUsd == null || candidate.maxDeclaredValueUsd >= outcomeVal)
+            }
+            return eligible?.feeUsd ?: sameGraderTiers.lastOrNull()?.feeUsd ?: tier.feeUsd
+        }
+
+        val expected = outcomeProbValues.sumOf { (prob, value) -> prob * feeForValue(value) }
+        return round(max(tier.feeUsd, expected) * 100.0) / 100.0
     }
 
     fun evaluateRoiOffline(
@@ -248,26 +328,38 @@ object CenteringCalculator {
         val expectedGross = p10 * estV10 + p9 * estV9 + p8 * estV8 + p7 * estV7
 
         val feeRate = if (personalCollectionHold) 0.0 else sellingFeePct
-        val netRaw = round(rawValueUsd * (1.0 - feeRate) * 100.0) / 100.0
+        val fixedOrderFee = if (personalCollectionHold) 0.0 else 0.40
+        val netRaw = round(netAfterSellingFees(rawValueUsd, sellingFeePct, personalCollectionHold) * 100.0) / 100.0
         val shipPerCard = round((shippingTotalUsd / max(1, batchSize)) * 100.0) / 100.0
 
         val breakdowns = fees.map { tier ->
-            val liq = when (tier.grader) {
+            val liq = when (tier.grader.uppercase()) {
                 "PSA" -> 1.0
                 "BGS" -> 0.94
                 "SGC" -> 0.90
+                "TAG" -> 0.88
                 else -> 0.85
             }
+            val outcomes = listOf(
+                p10 to (estV10 * liq),
+                p9 to (estV9 * liq),
+                p8 to (estV8 * liq),
+                p7 to (estV7 * liq),
+            )
             val adjGross = round(expectedGross * liq * 100.0) / 100.0
-            val cost = tier.feeUsd + shipPerCard
-            val netGraded = round((adjGross * (1.0 - feeRate) - cost) * 100.0) / 100.0
+            val expectedFee = expectedGradingFeeForTier(tier, fees, outcomes)
+            val cost = expectedFee + shipPerCard
+            val expectedNetAfterSell = outcomes.sumOf { (prob, gross) ->
+                prob * netAfterSellingFees(gross, sellingFeePct, personalCollectionHold)
+            }
+            val netGraded = round((expectedNetAfterSell - cost) * 100.0) / 100.0
             val adv = round((netGraded - netRaw) * 100.0) / 100.0
             val roiPct = if (cost > 0) round((adv / cost) * 1000.0) / 10.0 else 0.0
-            val breakEven = round((rawValueUsd + cost / max(0.01, 1.0 - feeRate)) * 100.0) / 100.0
+            val breakEven = round(((netRaw + cost + fixedOrderFee) / max(0.01, 1.0 - feeRate)) * 100.0) / 100.0
             GraderRoiBreakdown(
                 grader = tier.grader,
                 tierName = tier.tierName,
-                gradingFeeUsd = tier.feeUsd,
+                gradingFeeUsd = expectedFee,
                 amortizedShippingUsd = shipPerCard,
                 expectedGradedGrossUsd = adjGross,
                 netIfGradedUsd = netGraded,
@@ -279,8 +371,8 @@ object CenteringCalculator {
         }.sortedByDescending { it.gradingAdvantageUsd }
 
         val best = breakdowns.first()
-        val net10 = estV10 * (1.0 - feeRate) - (best.gradingFeeUsd + shipPerCard)
-        val net9 = estV9 * (1.0 - feeRate) - (best.gradingFeeUsd + shipPerCard)
+        val net10 = netAfterSellingFees(estV10, sellingFeePct, personalCollectionHold) - (best.gradingFeeUsd + shipPerCard)
+        val net9 = netAfterSellingFees(estV9, sellingFeePct, personalCollectionHold) - (best.gradingFeeUsd + shipPerCard)
 
         val (verdict, headline) = when {
             best.gradingAdvantageUsd >= 15.0 && net9 >= netRaw - 5.0 ->
@@ -324,16 +416,28 @@ object CenteringCalculator {
 
     fun buildFreeDeepLinks(identity: CardIdentity): Map<String, String> {
         val base = buildBaseQuery(identity)
+        val cleanBase = TcdbLinkHelper.build130PointClipboardQuery(identity)
         val encBase = URLEncoder.encode(base, "UTF-8")
-        val encRaw = URLEncoder.encode("$base -PSA -BGS -SGC -CGC -lot -reprint", "UTF-8")
-        val encPsa10 = URLEncoder.encode("$base PSA 10 -lot -reprint", "UTF-8")
-        val encPsa9 = URLEncoder.encode("$base PSA 9 -lot -reprint", "UTF-8")
-        return mapOf(
-            "130point_all" to "https://130point.com/sales/?search=$encBase",
-            "ebay_sold_raw" to "https://www.ebay.com/sch/i.html?_nkw=$encRaw&LH_Sold=1&LH_Complete=1&_sop=13",
-            "ebay_sold_psa10" to "https://www.ebay.com/sch/i.html?_nkw=$encPsa10&LH_Sold=1&LH_Complete=1&_sop=13",
-            "ebay_sold_psa9" to "https://www.ebay.com/sch/i.html?_nkw=$encPsa9&LH_Sold=1&LH_Complete=1&_sop=13",
+        val encCleanBase = URLEncoder.encode(cleanBase, "UTF-8")
+        val encRaw = URLEncoder.encode("$base -PSA -BGS -SGC -CGC -lot -reprint -break -digital", "UTF-8")
+        val encPsa10 = URLEncoder.encode("$base PSA 10 -lot -reprint -break -digital", "UTF-8")
+        val encPsa9 = URLEncoder.encode("$base PSA 9 -lot -reprint -break -digital", "UTF-8")
+
+        val links = linkedMapOf(
+            "130point_sales" to TcdbLinkHelper.DEFAULT_130POINT_SALES_URL,
+            "130point_all" to TcdbLinkHelper.DEFAULT_130POINT_SALES_URL,
+            "ebay_sold_raw" to "https://www.ebay.com/sch/i.html?_nkw=$encRaw&LH_Sold=1&LH_Complete=1&_sop=13&_sacat=261328",
+            "ebay_sold_psa10" to "https://www.ebay.com/sch/i.html?_nkw=$encPsa10&LH_Sold=1&LH_Complete=1&_sop=13&_sacat=261328",
+            "ebay_sold_psa9" to "https://www.ebay.com/sch/i.html?_nkw=$encPsa9&LH_Sold=1&LH_Complete=1&_sop=13&_sacat=261328",
+            "gemrate_pop" to TcdbLinkHelper.DEFAULT_GEMRATE_URL,
+            "comc" to "https://www.comc.com/Cards/=$encCleanBase",
+            "sportscardspro_web" to "https://www.sportscardspro.com/search-products?q=$encCleanBase&type=prices",
+            "fanatics_collect" to "https://www.fanaticscollect.com/marketplace?q=$encCleanBase",
+            "goldin" to "https://goldin.co/buy?search=$encCleanBase",
+            "heritage" to "https://sports.ha.com/c/search-results.zx?Ntt=$encBase",
         )
+        links.putAll(TcdbLinkHelper.buildTcdbDeepLinks(identity))
+        return links
     }
 
     fun parseOcrOffline(ocrText: String, slabCert: String? = null): CardIdentity {

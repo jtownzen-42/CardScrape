@@ -16,8 +16,13 @@ from app.models.schemas import CardIdentity, Sport
 from app.providers.gemini_client import call_gemini_json
 from app.providers.psa_provider import fetch_psa_cert
 from app.providers.web_verify_provider import verify_athlete_on_web
+from app.services.cache import CompsCache
 from app.services.ocr_engine import SpatialOcrToken, extract_spatial_ocr, format_spatial_summary
 from app.services.sports_knowledge import parse_sports_card_from_ocr
+
+CARDSIGHT_IDENTIFY_URL = "https://api.cardsight.ai/v1/identify/card"
+CARDSIGHT_PARALLELS_URL = "https://api.cardsight.ai/v1/catalog/parallels"
+CARDSIGHT_PARALLELS_TTL_SECONDS = 30 * 24 * 3600  # 30 days
 
 
 def parse_ocr_fallback(ocr_text: str, slab_cert: str | None = None) -> CardIdentity:
@@ -173,6 +178,158 @@ async def _identify_with_gemini(
     return _identity_from_dict(parsed, f"gemini:{model_used}+ppocr_v6", combined_hints), None
 
 
+def _parse_cardsight_confidence(raw: Any, default: float = 0.90) -> float:
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+        return max(0.0, min(1.0, val / 100.0 if val > 1.0 else val))
+    if isinstance(raw, str):
+        label = raw.strip().lower()
+        if label in ("high", "exact", "very_high"):
+            return 0.94
+        if label == "medium":
+            return 0.78
+        if label == "low":
+            return 0.58
+    return default
+
+
+def _parse_cardsight_sport(raw: Any) -> str:
+    text = str(raw or "").strip().lower()
+    if "baseball" in text or text == "mlb":
+        return Sport.BASEBALL.value
+    if "basketball" in text or text == "nba":
+        return Sport.BASKETBALL.value
+    if "football" in text or text == "nfl":
+        return Sport.FOOTBALL.value
+    if "hockey" in text or text == "nhl":
+        return Sport.HOCKEY.value
+    return Sport.UNKNOWN.value
+
+
+def _extract_parallel_suggestions(raw_suggestions: Any) -> tuple[list[str], str | None]:
+    """Parse CardSight `parallelSuggestions` (list of strings or dicts) into candidate names + top high-conf match."""
+    names: list[str] = []
+    high_conf_parallel: str | None = None
+    if not isinstance(raw_suggestions, list):
+        return names, high_conf_parallel
+
+    for item in raw_suggestions:
+        if isinstance(item, str):
+            label = item.strip()
+            if label and label not in names:
+                names.append(label)
+        elif isinstance(item, dict):
+            label = str(
+                item.get("name")
+                or item.get("parallelName")
+                or item.get("parallel")
+                or ""
+            ).strip()
+            if label and label not in names:
+                names.append(label)
+            conf_raw = item.get("confidence")
+            if high_conf_parallel is None and label:
+                if isinstance(conf_raw, str) and conf_raw.strip().lower() in ("high", "exact"):
+                    high_conf_parallel = label
+                elif isinstance(conf_raw, (int, float)) and float(conf_raw) >= 0.85:
+                    high_conf_parallel = label
+    return names, high_conf_parallel
+
+
+def _parse_cardsight_identify_response(
+    data: Any,
+    combined_hints: str,
+) -> CardIdentity | None:
+    """Parse official CardSight AI `POST /v1/identify/card` response schema."""
+    if not isinstance(data, dict):
+        return None
+    detections = data.get("detections")
+    if not isinstance(detections, list) or not detections:
+        return None
+    det = detections[0]
+    if not isinstance(det, dict):
+        return None
+
+    card = det.get("card") if isinstance(det.get("card"), dict) else {}
+    grading = det.get("grading") if isinstance(det.get("grading"), dict) else {}
+    if not card and not grading:
+        return None
+
+    release_name = str(card.get("releaseName") or "").strip()
+    set_name_raw = str(card.get("setName") or "").strip()
+    set_name = release_name or set_name_raw
+    subset = (
+        set_name_raw
+        if release_name and set_name_raw and set_name_raw.lower() not in ("base", "base set", release_name.lower())
+        else ""
+    )
+
+    numbered_to = card.get("numberedTo")
+    serial_numbered: str | None = None
+    if isinstance(numbered_to, int) and numbered_to > 0:
+        serial_numbered = f"/{numbered_to}"
+    elif isinstance(numbered_to, str) and numbered_to.strip():
+        cleaned_num = numbered_to.strip()
+        serial_numbered = cleaned_num if "/" in cleaned_num else f"/{cleaned_num}"
+
+    attrs = [str(a).strip().lower() for a in (card.get("attributes") or []) if str(a).strip()]
+    is_rookie = any(k in attr for attr in attrs for k in ("rookie", "rc", "1st"))
+    is_auto = any("auto" in attr for attr in attrs)
+    is_relic = any(k in attr for attr in attrs for k in ("relic", "memorabilia", "mem", "patch", "jersey"))
+
+    suggestion_names, high_conf_suggestion = _extract_parallel_suggestions(card.get("parallelSuggestions"))
+    explicit_parallel = str(card.get("parallel") or card.get("parallelName") or "").strip()
+    parallel = explicit_parallel or high_conf_suggestion or "Base"
+
+    parallel_candidates: list[str] = []
+    for cand in [parallel, *suggestion_names, "Base"]:
+        if cand and cand not in parallel_candidates:
+            parallel_candidates.append(cand)
+
+    slab_company = str(grading.get("company") or "").strip() or None
+    slab_grade = str(grading.get("grade") or "").strip()
+    slab_cert = str(grading.get("certNumber") or "").strip() or None
+
+    hints_out = combined_hints
+    if slab_company or slab_grade or slab_cert:
+        grading_summary = " ".join(
+            p for p in [slab_company or "", slab_grade, f"#{slab_cert}" if slab_cert else ""] if p
+        )
+        hints_out = "\n".join(p for p in [f"[CARDSIGHT:GRADING] {grading_summary}", combined_hints] if p)
+
+    sport_val = _parse_cardsight_sport(
+        card.get("sport") or card.get("segment") or det.get("sport") or det.get("segment")
+    )
+    confidence = _parse_cardsight_confidence(
+        det.get("confidence") if det.get("confidence") is not None else card.get("confidence"),
+        default=0.90,
+    )
+
+    return _identity_from_dict(
+        {
+            "player_name": card.get("name") or "",
+            "sport": sport_val,
+            "team": card.get("team") or "",
+            "year": card.get("year"),
+            "maker": card.get("manufacturer") or "",
+            "set_name": set_name,
+            "subset": subset,
+            "card_number": card.get("number") or "",
+            "parallel": parallel,
+            "parallel_candidates": parallel_candidates,
+            "serial_numbered": serial_numbered,
+            "is_rookie": is_rookie,
+            "is_auto": is_auto,
+            "is_relic": is_relic,
+            "slab_grader": slab_company,
+            "slab_cert": slab_cert,
+            "confidence": confidence,
+        },
+        "cardsight_ai",
+        hints_out,
+    )
+
+
 async def _identify_with_cardsight(
     front_bytes: bytes,
     combined_hints: str,
@@ -186,34 +343,85 @@ async def _identify_with_cardsight(
     files = {"image": ("front.jpg", front_bytes, "image/jpeg")}
     async with httpx.AsyncClient(timeout=15.0) as client:
         resp = await client.post(
-            "https://api.cardsight.ai/v1/identify",
+            CARDSIGHT_IDENTIFY_URL,
             headers=headers,
             files=files,
         )
         if resp.status_code != 200:
             return None
         data = resp.json()
-    top = data.get("matches", [{}])[0] if isinstance(data, dict) else {}
-    if not top:
-        return None
-    return _identity_from_dict(
-        {
-            "player_name": top.get("player") or top.get("name") or "",
-            "sport": top.get("sport", "UNKNOWN"),
-            "year": top.get("year"),
-            "maker": top.get("manufacturer") or top.get("brand") or "",
-            "set_name": top.get("set") or "",
-            "card_number": top.get("number") or "",
-            "parallel": top.get("parallel") or "Base",
-            "confidence": top.get("confidence", 0.9),
-        },
-        "cardsight_ai",
-        combined_hints,
-    )
+    return _parse_cardsight_identify_response(data, combined_hints)
+
+
+async def fetch_cardsight_set_parallels(
+    release_name: str,
+    year: int | None,
+    settings: Settings,
+    cache: CompsCache | None = None,
+) -> list[str]:
+    """Fetch & cache (30-day TTL in CompsCache) set parallel names from CardSight `/v1/catalog/parallels`."""
+    api_key = settings.cardsight_api_key.strip()
+    cleaned_release = release_name.strip()
+    if not api_key or not cleaned_release:
+        return []
+
+    cache_key = f"cardsight_parallels:{year or 'any'}:{cleaned_release.lower()}"
+    active_cache = cache if cache is not None else CompsCache()
+    cached = active_cache.get(cache_key)
+    if cached and isinstance(cached.get("parallels"), list):
+        return [str(p).strip() for p in cached["parallels"] if str(p).strip()]
+
+    params: dict[str, Any] = {"releaseName": cleaned_release}
+    if year is not None:
+        params["year"] = year
+
+    headers = {"X-API-Key": api_key}
+    async with httpx.AsyncClient(timeout=12.0) as client:
+        resp = await client.get(
+            CARDSIGHT_PARALLELS_URL,
+            headers=headers,
+            params=params,
+        )
+        if resp.status_code != 200:
+            return []
+        payload = resp.json()
+
+    raw_items: Any = payload
+    if isinstance(payload, dict):
+        raw_items = (
+            payload.get("parallels")
+            or payload.get("data")
+            or payload.get("items")
+            or []
+        )
+
+    parallels: list[str] = []
+    if isinstance(raw_items, list):
+        for item in raw_items:
+            if isinstance(item, str):
+                label = item.strip()
+            elif isinstance(item, dict):
+                label = str(item.get("name") or item.get("parallelName") or "").strip()
+            else:
+                label = ""
+            if label and label not in parallels:
+                parallels.append(label)
+
+    if parallels:
+        active_cache.set(
+            cache_key,
+            {"release_name": cleaned_release, "year": year, "parallels": parallels},
+            ttl_seconds=CARDSIGHT_PARALLELS_TTL_SECONDS,
+        )
+    return parallels
 
 
 def _merge_missing_fields(primary: CardIdentity, fallback: CardIdentity) -> CardIdentity:
     """Fill any blank fields on a VLM/API result using our deterministic PP-OCRv6 parse."""
+    merged_candidates = list(primary.parallel_candidates)
+    for cand in fallback.parallel_candidates:
+        if cand and cand not in merged_candidates:
+            merged_candidates.append(cand)
     return primary.model_copy(
         update={
             "player_name": primary.player_name or fallback.player_name,
@@ -222,11 +430,15 @@ def _merge_missing_fields(primary: CardIdentity, fallback: CardIdentity) -> Card
             "year": primary.year or fallback.year,
             "maker": primary.maker or fallback.maker,
             "set_name": primary.set_name or fallback.set_name,
+            "subset": primary.subset or fallback.subset,
             "card_number": primary.card_number or fallback.card_number,
+            "parallel_candidates": merged_candidates or ["Base"],
             "serial_numbered": primary.serial_numbered or fallback.serial_numbered,
             "is_rookie": primary.is_rookie or fallback.is_rookie,
             "is_auto": primary.is_auto or fallback.is_auto,
             "is_relic": primary.is_relic or fallback.is_relic,
+            "slab_grader": primary.slab_grader or fallback.slab_grader,
+            "slab_cert": primary.slab_cert or fallback.slab_cert,
         }
     )
 
@@ -238,6 +450,7 @@ async def identify_card(
     slab_cert: str | None,
     settings: Settings,
     enable_web_verify: bool = True,
+    cache: CompsCache | None = None,
 ) -> tuple[CardIdentity, list[str]]:
     """Run state-of-the-art PP-OCRv6 + BYOK vision cascade + free Wikipedia athlete check."""
     warnings: list[str] = []
@@ -299,10 +512,32 @@ async def identify_card(
 
     if identified is None:
         identified = ocr_baseline
-        if not settings.gemini_api_key.strip() and not settings.local_vlm_base_url.strip():
+        if (
+            not settings.gemini_api_key.strip()
+            and not settings.local_vlm_base_url.strip()
+            and not settings.cardsight_api_key.strip()
+        ):
             warnings.append(
-                "Identified via local $0 PP-OCRv6 + Big-4 parser. Add a free Gemini key or Local VLM in Settings for visual parallel detection."
+                "Identified via local $0 PP-OCRv6 + Big-4 parser. Add a free CardSight (750/mo), Gemini key, or Local VLM in Settings for visual parallel detection."
             )
+
+    # 3b. Enrich parallel_candidates from cached CardSight /v1/catalog/parallels (30-day TTL)
+    if settings.cardsight_api_key.strip() and identified.set_name:
+        try:
+            catalog_parallels = await fetch_cardsight_set_parallels(
+                release_name=identified.set_name,
+                year=identified.year,
+                settings=settings,
+                cache=cache,
+            )
+            if catalog_parallels:
+                merged = list(identified.parallel_candidates)
+                for p in catalog_parallels:
+                    if p not in merged:
+                        merged.append(p)
+                identified = identified.model_copy(update={"parallel_candidates": merged[:24]})
+        except Exception:
+            pass
 
     # 4. Free Wikipedia athlete name/sport canonicalization ($0/mo)
     if enable_web_verify and identified.player_name:

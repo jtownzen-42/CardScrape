@@ -33,6 +33,12 @@ class CardIdentity(BaseModel):
     is_relic: bool = False
     slab_grader: str | None = None
     slab_cert: str | None = None
+    tcdb_pid: int | None = None
+    tcdb_sid: int | None = None
+    tcdb_cid: int | None = None
+    psa_spec_id: int | None = None
+    psa_gem_rate: float | None = None
+    psa_total_pop: int | None = None
     confidence: float = Field(default=0.0, ge=0.0, le=1.0)
     source_provider: str = "offline_ocr_heuristic"
     raw_ocr_text: str = ""
@@ -98,7 +104,21 @@ class MarketListing(BaseModel):
     price_usd: float
     shipping_usd: float = 0.0
     total_usd: float
-    condition_bucket: Literal["RAW", "PSA_10", "PSA_9", "PSA_8", "SGC_10", "BGS_9_5", "OTHER_GRADED"]
+    condition_bucket: Literal[
+        "RAW",
+        "PSA_10",
+        "PSA_9",
+        "PSA_8",
+        "PSA_7",
+        "SGC_10",
+        "BGS_9_5",
+        "BGS_10",
+        "BGS_10_BL",
+        "CGC_10",
+        "CGC_10_P",
+        "TAG_10",
+        "OTHER_GRADED",
+    ]
     listing_type: Literal["SOLD", "ACTIVE"]
     source: str
     sold_date: str | None = None
@@ -126,7 +146,7 @@ class MarketCompsResponse(BaseModel):
 
 
 class GraderTierFee(BaseModel):
-    grader: Literal["PSA", "SGC", "CGC", "BGS"]
+    grader: Literal["PSA", "SGC", "CGC", "BGS", "TAG"]
     tier_name: str
     fee_usd: float = Field(ge=0.0)
     max_declared_value_usd: float | None = None

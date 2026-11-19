@@ -38,7 +38,7 @@ def format_split(side_pct: float) -> str:
 
 
 def psa_centering_ceiling(front_worst: float, back_worst: float, has_back: bool = True) -> int:
-    """Compute maximum PSA grade permitted by centering tolerances."""
+    """Compute maximum PSA grade permitted by 2026 centering tolerances (55/45 F, 75/25 B for 10)."""
     effective_back = back_worst if has_back else 50.0
     if front_worst <= 55.0 and effective_back <= 75.0:
         return 10
@@ -54,31 +54,93 @@ def psa_centering_ceiling(front_worst: float, back_worst: float, has_back: bool 
 
 
 def bgs_centering_ceiling(front_worst: float, back_worst: float, has_back: bool = True) -> str:
-    """Compute BGS centering subgrade ceiling."""
+    """Compute BGS centering subgrade ceiling under 2026 rules (55/45 F & 60/40 B for 9.5)."""
     effective_back = back_worst if has_back else 50.0
-    if front_worst <= 50.5 and effective_back <= 50.5:
+    if front_worst <= 50.5 and effective_back <= 55.0:
         return "BGS 10 (Black Label)"
-    if front_worst <= 60.0 and effective_back <= 65.0:
+    if front_worst <= 52.0 and effective_back <= 55.0:
+        return "BGS 10 (Pristine)"
+    if front_worst <= 55.0 and effective_back <= 60.0:
         return "BGS 9.5 (Gem Mint)"
-    if front_worst <= 65.0 and effective_back <= 70.0:
+    if front_worst <= 60.0 and effective_back <= 70.0:
         return "BGS 9.0 (Mint)"
-    if front_worst <= 70.0:
+    if front_worst <= 65.0 and effective_back <= 75.0:
         return "BGS 8.5 (NM-MT+)"
-    if front_worst <= 75.0:
+    if front_worst <= 70.0:
         return "BGS 8.0 (NM-MT)"
     return "BGS <=7.5"
 
 
+def _snap_half_grade(score: float) -> float:
+    clamped = max(1.0, min(10.0, float(score)))
+    return round(clamped * 2.0) / 2.0
+
+
+def bgs_overall_grade(
+    centering: float,
+    corners: float,
+    edges: float,
+    surface: float,
+) -> float:
+    """Apply BGS 4-subgrade formula with the lowest-subgrade +0.5 anchor rule.
+
+    Official BGS rule: the final grade can NEVER exceed the lowest subgrade by more than +0.5
+    (e.g., 10/10/10/8.5 -> 9.0; cannot hit 9.5 if any subgrade < 9.0; quad 10s -> 10.0 Black Label;
+    three 10s + one 9.5 -> 10.0 Gold Pristine; two 10s + two 9.5s -> 9.5).
+    """
+    subs = [
+        _snap_half_grade(centering),
+        _snap_half_grade(corners),
+        _snap_half_grade(edges),
+        _snap_half_grade(surface),
+    ]
+    min_sub = min(subs)
+    avg = sum(subs) / 4.0
+    # +0.5 bump requires average >= min_sub + 0.375 (e.g. 3 subs >= min+0.5 or 2 subs >= min+1.0)
+    if (avg - min_sub) >= 0.375:
+        return min(10.0, round(min_sub + 0.5, 1))
+    return round(min_sub, 1)
+
+
+def bgs_overall_label(
+    centering: float,
+    corners: float,
+    edges: float,
+    surface: float,
+) -> str:
+    """Return human-readable BGS overall label enforcing the lowest-subgrade +0.5 anchor rule."""
+    subs = [
+        _snap_half_grade(centering),
+        _snap_half_grade(corners),
+        _snap_half_grade(edges),
+        _snap_half_grade(surface),
+    ]
+    overall = bgs_overall_grade(*subs)
+    if overall == 10.0 and all(s == 10.0 for s in subs):
+        return "BGS 10 (Black Label)"
+    if overall == 10.0:
+        return "BGS 10 (Pristine)"
+    if overall == 9.5:
+        return "BGS 9.5 (Gem Mint)"
+    if overall == 9.0:
+        return "BGS 9.0 (Mint)"
+    if overall == 8.5:
+        return "BGS 8.5 (NM-MT+)"
+    if overall == 8.0:
+        return "BGS 8.0 (NM-MT)"
+    return f"BGS {overall:.1f}"
+
+
 def cgc_centering_ceiling(front_worst: float, back_worst: float, has_back: bool = True) -> str:
-    """Compute CGC Cards centering ceiling."""
+    """Compute CGC Cards centering ceiling under 2026 rules (50/50 F Pristine, 55/45 F Gem Mint)."""
     effective_back = back_worst if has_back else 50.0
-    if front_worst <= 55.0 and effective_back <= 75.0:
+    if front_worst <= 50.5 and effective_back <= 75.0:
         return "CGC 10 (Pristine)"
-    if front_worst <= 60.0 and effective_back <= 75.0:
+    if front_worst <= 55.0 and effective_back <= 75.0:
         return "CGC 10 (Gem Mint)"
-    if front_worst <= 62.0 and effective_back <= 80.0:
+    if front_worst <= 60.0 and effective_back <= 80.0:
         return "CGC 9.5 (Mint+)"
-    if front_worst <= 65.0:
+    if front_worst <= 65.0 and effective_back <= 85.0:
         return "CGC 9.0 (Mint)"
     if front_worst <= 70.0:
         return "CGC 8.5 (NM-MT+)"
@@ -86,19 +148,35 @@ def cgc_centering_ceiling(front_worst: float, back_worst: float, has_back: bool 
 
 
 def sgc_centering_ceiling(front_worst: float, back_worst: float, has_back: bool = True) -> str:
-    """Compute SGC centering ceiling."""
+    """Compute SGC centering ceiling under 2026 rules (50.5/49.5 F&B 10P, 55/45 F&B 10 GM)."""
     effective_back = back_worst if has_back else 50.0
-    if front_worst <= 52.0 and effective_back <= 70.0:
+    if front_worst <= 50.5 and effective_back <= 50.5:
         return "SGC 10 (Pristine)"
-    if front_worst <= 55.0 and effective_back <= 75.0:
+    if front_worst <= 55.0 and effective_back <= 55.0:
         return "SGC 10 (Gem Mint)"
-    if front_worst <= 60.0 and effective_back <= 80.0:
+    if front_worst <= 55.0 and effective_back <= 65.0:
         return "SGC 9.5 (Mint+)"
-    if front_worst <= 65.0:
+    if front_worst <= 60.0 and effective_back <= 75.0:
         return "SGC 9.0 (Mint)"
-    if front_worst <= 70.0:
+    if front_worst <= 65.0 and effective_back <= 80.0:
         return "SGC 8.5 (NM-MT+)"
     return "SGC <=8.0"
+
+
+def tag_centering_ceiling(front_worst: float, back_worst: float, has_back: bool = True) -> str:
+    """Compute TAG Grading centering ceiling (51/49 F & 54.5/45.5 B for 10P, 55/45 F & 70/30 B for 10 GM)."""
+    effective_back = back_worst if has_back else 50.0
+    if front_worst <= 51.0 and effective_back <= 54.5:
+        return "TAG 10 (Pristine)"
+    if front_worst <= 55.0 and effective_back <= 70.0:
+        return "TAG 10 (Gem Mint)"
+    if front_worst <= 60.0 and effective_back <= 80.0:
+        return "TAG 9 (Mint)"
+    if front_worst <= 65.0 and effective_back <= 85.0:
+        return "TAG 8.5 (NM-MT+)"
+    if front_worst <= 70.0:
+        return "TAG 8 (NM-MT)"
+    return "TAG <=7.5"
 
 
 def centering_subgrade_score(front_worst: float, back_worst: float, has_back: bool = True) -> float:
@@ -137,6 +215,7 @@ def evaluate_centering(centering: CenteringInput) -> tuple[CenteringSummary, int
         "BGS": bgs_centering_ceiling(front_worst, back_worst, centering.has_back_measurement),
         "CGC": cgc_centering_ceiling(front_worst, back_worst, centering.has_back_measurement),
         "SGC": sgc_centering_ceiling(front_worst, back_worst, centering.has_back_measurement),
+        "TAG": tag_centering_ceiling(front_worst, back_worst, centering.has_back_measurement),
     }
 
     summary = CenteringSummary(
@@ -246,11 +325,29 @@ def estimate_grade(request: GradeEstimateRequest) -> GradeEstimateResponse:
             f"Front worst centering ({summary.front_lr} L/R, {summary.front_tb} T/B) exceeds PSA 10 55/45 rule."
         )
     if not request.centering.has_back_measurement:
-        notes.append("Back card image was not measured; back centering assumed within 75/25.")
+        notes.append("Back card image was not measured; back centering assumed within tolerance.")
     if not request.defects.has_raking_light:
         notes.append(
             "Flat lighting only: add a 15° raking-light surface shot to detect hairline scratches or print dimples."
         )
+
+    bgs_capped = bgs_overall_grade(
+        centering_score,
+        request.defects.corners_score,
+        request.defects.edges_score,
+        request.defects.surface_score,
+    )
+    min_sub = min(
+        centering_score,
+        request.defects.corners_score,
+        request.defects.edges_score,
+        request.defects.surface_score,
+    )
+    if min_sub < 9.0:
+        notes.append(
+            f"BGS lowest-subgrade +0.5 anchor caps BGS overall at {bgs_capped:.1f} (min subgrade {min_sub:.1f})."
+        )
+
     notes.extend(request.defects.detected_issues)
 
     if request.centering.has_back_measurement and request.defects.has_raking_light:

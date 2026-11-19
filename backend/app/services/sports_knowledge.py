@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import re
+from typing import Any
 
 from rapidfuzz import fuzz, process
 
 from app.models.schemas import CardIdentity, Sport
 from app.services.ocr_engine import SpatialOcrToken
+from app.services.player_catalog import PlayerCatalog, get_default_player_catalog
 
 # All MLB, NBA, NFL, NHL franchises (modern + notable historical) -> (Canonical Name, Sport)
 TEAM_CATALOG: dict[str, tuple[str, Sport]] = {
@@ -56,7 +58,17 @@ TEAM_CATALOG: dict[str, tuple[str, Sport]] = {
     "new york yankees": ("New York Yankees", Sport.BASEBALL),
     "yankees": ("New York Yankees", Sport.BASEBALL),
     "oakland athletics": ("Oakland Athletics", Sport.BASEBALL),
+    "sacramento athletics": ("Sacramento Athletics", Sport.BASEBALL),
+    "kansas city athletics": ("Kansas City Athletics", Sport.BASEBALL),
+    "philadelphia athletics": ("Philadelphia Athletics", Sport.BASEBALL),
     "athletics": ("Athletics", Sport.BASEBALL),
+    "brooklyn dodgers": ("Brooklyn Dodgers", Sport.BASEBALL),
+    "milwaukee braves": ("Milwaukee Braves", Sport.BASEBALL),
+    "boston braves": ("Boston Braves", Sport.BASEBALL),
+    "washington senators": ("Washington Senators", Sport.BASEBALL),
+    "seattle pilots": ("Seattle Pilots", Sport.BASEBALL),
+    "st. louis browns": ("St. Louis Browns", Sport.BASEBALL),
+    "st louis browns": ("St. Louis Browns", Sport.BASEBALL),
     "philadelphia phillies": ("Philadelphia Phillies", Sport.BASEBALL),
     "phillies": ("Philadelphia Phillies", Sport.BASEBALL),
     "pittsburgh pirates": ("Pittsburgh Pirates", Sport.BASEBALL),
@@ -69,6 +81,7 @@ TEAM_CATALOG: dict[str, tuple[str, Sport]] = {
     "st. louis cardinals": ("St. Louis Cardinals", Sport.BASEBALL),
     "st louis cardinals": ("St. Louis Cardinals", Sport.BASEBALL),
     "tampa bay rays": ("Tampa Bay Rays", Sport.BASEBALL),
+    "tampa bay devil rays": ("Tampa Bay Devil Rays", Sport.BASEBALL),
     "devil rays": ("Tampa Bay Devil Rays", Sport.BASEBALL),
     "texas rangers": ("Texas Rangers", Sport.BASEBALL),
     "toronto blue jays": ("Toronto Blue Jays", Sport.BASEBALL),
@@ -82,6 +95,9 @@ TEAM_CATALOG: dict[str, tuple[str, Sport]] = {
     "brooklyn nets": ("Brooklyn Nets", Sport.BASKETBALL),
     "new jersey nets": ("New Jersey Nets", Sport.BASKETBALL),
     "charlotte hornets": ("Charlotte Hornets", Sport.BASKETBALL),
+    "charlotte bobcats": ("Charlotte Bobcats", Sport.BASKETBALL),
+    "bobcats": ("Charlotte Bobcats", Sport.BASKETBALL),
+    "new orleans hornets": ("New Orleans Hornets", Sport.BASKETBALL),
     "hornets": ("Charlotte Hornets", Sport.BASKETBALL),
     "chicago bulls": ("Chicago Bulls", Sport.BASKETBALL),
     "bulls": ("Chicago Bulls", Sport.BASKETBALL),
@@ -104,7 +120,17 @@ TEAM_CATALOG: dict[str, tuple[str, Sport]] = {
     "los angeles lakers": ("Los Angeles Lakers", Sport.BASKETBALL),
     "lakers": ("Los Angeles Lakers", Sport.BASKETBALL),
     "memphis grizzlies": ("Memphis Grizzlies", Sport.BASKETBALL),
+    "vancouver grizzlies": ("Vancouver Grizzlies", Sport.BASKETBALL),
     "grizzlies": ("Memphis Grizzlies", Sport.BASKETBALL),
+    "minneapolis lakers": ("Minneapolis Lakers", Sport.BASKETBALL),
+    "san diego clippers": ("San Diego Clippers", Sport.BASKETBALL),
+    "buffalo braves": ("Buffalo Braves", Sport.BASKETBALL),
+    "san francisco warriors": ("San Francisco Warriors", Sport.BASKETBALL),
+    "philadelphia warriors": ("Philadelphia Warriors", Sport.BASKETBALL),
+    "kansas city kings": ("Kansas City Kings", Sport.BASKETBALL),
+    "cincinnati royals": ("Cincinnati Royals", Sport.BASKETBALL),
+    "new orleans jazz": ("New Orleans Jazz", Sport.BASKETBALL),
+    "syracuse nationals": ("Syracuse Nationals", Sport.BASKETBALL),
     "miami heat": ("Miami Heat", Sport.BASKETBALL),
     "milwaukee bucks": ("Milwaukee Bucks", Sport.BASKETBALL),
     "bucks": ("Milwaukee Bucks", Sport.BASKETBALL),
@@ -133,6 +159,8 @@ TEAM_CATALOG: dict[str, tuple[str, Sport]] = {
     "raptors": ("Toronto Raptors", Sport.BASKETBALL),
     "utah jazz": ("Utah Jazz", Sport.BASKETBALL),
     "washington wizards": ("Washington Wizards", Sport.BASKETBALL),
+    "washington bullets": ("Washington Bullets", Sport.BASKETBALL),
+    "baltimore bullets": ("Baltimore Bullets", Sport.BASKETBALL),
     "wizards": ("Washington Wizards", Sport.BASKETBALL),
     # NFL Football
     "arizona cardinals": ("Arizona Cardinals", Sport.FOOTBALL),
@@ -194,9 +222,24 @@ TEAM_CATALOG: dict[str, tuple[str, Sport]] = {
     "tennessee titans": ("Tennessee Titans", Sport.FOOTBALL),
     "titans": ("Tennessee Titans", Sport.FOOTBALL),
     "washington commanders": ("Washington Commanders", Sport.FOOTBALL),
+    "washington football team": ("Washington Football Team", Sport.FOOTBALL),
+    "washington redskins": ("Washington Redskins", Sport.FOOTBALL),
+    "redskins": ("Washington Redskins", Sport.FOOTBALL),
     "commanders": ("Washington Commanders", Sport.FOOTBALL),
+    "baltimore colts": ("Baltimore Colts", Sport.FOOTBALL),
+    "phoenix cardinals": ("Phoenix Cardinals", Sport.FOOTBALL),
+    "chicago cardinals": ("Chicago Cardinals", Sport.FOOTBALL),
+    "los angeles raiders": ("Los Angeles Raiders", Sport.FOOTBALL),
+    "boston patriots": ("Boston Patriots", Sport.FOOTBALL),
+    "tennessee oilers": ("Tennessee Oilers", Sport.FOOTBALL),
     # NHL Hockey
     "anaheim ducks": ("Anaheim Ducks", Sport.HOCKEY),
+    "arizona coyotes": ("Arizona Coyotes", Sport.HOCKEY),
+    "phoenix coyotes": ("Phoenix Coyotes", Sport.HOCKEY),
+    "coyotes": ("Arizona Coyotes", Sport.HOCKEY),
+    "atlanta thrashers": ("Atlanta Thrashers", Sport.HOCKEY),
+    "thrashers": ("Atlanta Thrashers", Sport.HOCKEY),
+    "atlanta flames": ("Atlanta Flames", Sport.HOCKEY),
     "boston bruins": ("Boston Bruins", Sport.HOCKEY),
     "bruins": ("Boston Bruins", Sport.HOCKEY),
     "buffalo sabres": ("Buffalo Sabres", Sport.HOCKEY),
@@ -247,6 +290,15 @@ TEAM_CATALOG: dict[str, tuple[str, Sport]] = {
     "canucks": ("Vancouver Canucks", Sport.HOCKEY),
     "vegas golden knights": ("Vegas Golden Knights", Sport.HOCKEY),
     "golden knights": ("Vegas Golden Knights", Sport.HOCKEY),
+    "utah mammoth": ("Utah Mammoth", Sport.HOCKEY),
+    "mammoth": ("Utah Mammoth", Sport.HOCKEY),
+    "utah hockey club": ("Utah Hockey Club", Sport.HOCKEY),
+    "utah hc": ("Utah Hockey Club", Sport.HOCKEY),
+    "seattle metropolitans": ("Seattle Metropolitans", Sport.HOCKEY),
+    "minnesota north stars": ("Minnesota North Stars", Sport.HOCKEY),
+    "north stars": ("Minnesota North Stars", Sport.HOCKEY),
+    "california golden seals": ("California Golden Seals", Sport.HOCKEY),
+    "kansas city scouts": ("Kansas City Scouts", Sport.HOCKEY),
     "washington capitals": ("Washington Capitals", Sport.HOCKEY),
     "capitals": ("Washington Capitals", Sport.HOCKEY),
     "winnipeg jets": ("Winnipeg Jets", Sport.HOCKEY),
@@ -359,7 +411,14 @@ def _match_team_and_sport(all_text: str) -> tuple[str, Sport]:
     # Prefer longer exact team name matches first ("new york yankees" before "yankees")
     for key in sorted(TEAM_CATALOG.keys(), key=len, reverse=True):
         if re.search(rf"\b{re.escape(key)}\b", lowered):
-            return TEAM_CATALOG[key]
+            canonical_team, sport = TEAM_CATALOG[key]
+            # Disambiguate St. Louis Cardinals (MLB vs historical 1960-1987 NFL franchise)
+            if canonical_team == "St. Louis Cardinals":
+                fb_hits = sum(1 for kw in SPORT_EXTRA_KEYWORDS[Sport.FOOTBALL] if kw in lowered)
+                bb_hits = sum(1 for kw in SPORT_EXTRA_KEYWORDS[Sport.BASEBALL] if kw in lowered)
+                if fb_hits > bb_hits:
+                    return canonical_team, Sport.FOOTBALL
+            return canonical_team, sport
 
     # Fallback sport keyword scoring
     scores = {
@@ -368,6 +427,39 @@ def _match_team_and_sport(all_text: str) -> tuple[str, Sport]:
     }
     best_sport, best_score = max(scores.items(), key=lambda x: x[1])
     return "", (best_sport if best_score > 0 else Sport.UNKNOWN)
+
+
+def extract_tcdb_glossary_markers(text: str) -> dict[str, Any]:
+    """Parse standard TCDB & hobby checklist glossary markers.
+
+    Recognizes: `RC`, `AU`, `MEM`, `SN<N>`, `UER`, `COR`, `VAR`, `SP`, `SSP`.
+    """
+    is_rookie = bool(re.search(r"\bRC\b", text, re.IGNORECASE))
+    # Require uppercase AU (or explicit AU-tag) to avoid false matches in ordinary words
+    is_auto = bool(re.search(r"(?<![A-Za-z])AU(?![A-Za-z])", text))
+    is_relic = bool(re.search(r"(?<![A-Za-z])MEM(?![A-Za-z])", text, re.IGNORECASE))
+
+    sn_match = re.search(r"\bSN\s*/?\s*(\d{1,4})\b", text, re.IGNORECASE)
+    serial_from_sn = f"/{sn_match.group(1)}" if sn_match else None
+
+    variation_tags: list[str] = []
+    for tag in ("SSP", "UER", "COR", "VAR"):
+        if re.search(rf"(?<![A-Za-z]){tag}(?![A-Za-z])", text):
+            variation_tags.append(tag)
+    # Match standalone SP while avoiding Upper Deck "SP Authentic" / "SP Game Used" / "SPx" / "SP Signature"
+    if re.search(
+        r"(?<![A-Za-z])SP(?![A-Za-z])(?!\s+(?:Authentic|Game|Signature|Rookie|Legendary|Retail|Prospects))",
+        text,
+    ):
+        variation_tags.append("SP")
+
+    return {
+        "is_rookie": is_rookie,
+        "is_auto": is_auto,
+        "is_relic": is_relic,
+        "serial_numbered": serial_from_sn,
+        "variation_tags": variation_tags,
+    }
 
 
 def _match_maker_and_set(lines: list[str], joined: str) -> tuple[str, str]:
@@ -565,8 +657,9 @@ def parse_sports_card_from_ocr(
     spatial_tokens: list[SpatialOcrToken],
     mlkit_ocr_text: str = "",
     slab_cert: str | None = None,
+    catalog: PlayerCatalog | None = None,
 ) -> CardIdentity:
-    """Combine PP-OCRv6 spatial tokens + ML Kit text into a structured Big-4 CardIdentity."""
+    """Combine PP-OCRv6 spatial tokens + ML Kit text + local Big-4 player catalog into CardIdentity."""
     plain_lines = [ln.strip() for ln in mlkit_ocr_text.splitlines() if ln.strip()]
     all_lines = [t.text for t in spatial_tokens] + plain_lines
     joined = " ".join(all_lines)
@@ -577,14 +670,72 @@ def parse_sports_card_from_ocr(
     card_number = _extract_card_number(spatial_tokens, joined)
     player_name = _extract_player_name(spatial_tokens, plain_lines, maker, set_name, team)
 
+    glossary = extract_tcdb_glossary_markers(joined)
+
     serial_match = re.search(r"\b(\d{1,4}\s*/\s*\d{1,4})\b", joined)
-    serial_numbered = serial_match.group(1).replace(" ", "") if serial_match else None
+    serial_numbered = (
+        serial_match.group(1).replace(" ", "")
+        if serial_match
+        else glossary["serial_numbered"]
+    )
 
     is_rookie = bool(
-        re.search(r"\b(rc|rookie|young\s+guns|rated\s+rookie|1st\s+bowman)\b", joined, re.IGNORECASE)
+        glossary["is_rookie"]
+        or re.search(r"\b(rc|rookie|young\s+guns|rated\s+rookie|1st\s+bowman)\b", joined, re.IGNORECASE)
     )
-    is_auto = bool(re.search(r"\b(autograph|certified\s+autograph|auto)\b", joined, re.IGNORECASE))
-    is_relic = bool(re.search(r"\b(patch|jersey|relic|memorabilia|game-?worn|game-?used)\b", joined, re.IGNORECASE))
+    is_auto = bool(
+        glossary["is_auto"]
+        or re.search(r"\b(autograph|certified\s+autograph|auto)\b", joined, re.IGNORECASE)
+    )
+    is_relic = bool(
+        glossary["is_relic"]
+        or re.search(r"\b(patch|jersey|relic|memorabilia|game-?worn|game-?used)\b", joined, re.IGNORECASE)
+    )
+
+    # Local <5 ms SQLite Big-4 player/rookie catalog verification (graceful no-op if not synced)
+    active_catalog = catalog if catalog is not None else get_default_player_catalog()
+    catalog_rec = None
+    if active_catalog.is_available():
+        if player_name:
+            catalog_rec = active_catalog.lookup_player(
+                player_name,
+                sport=sport,
+                card_year=year,
+                team=team,
+            )
+        if catalog_rec is None:
+            # Rescue OCR digit-substitution typos (e.g. "SH0HE1 0HTAN1") or missed single-line names
+            ocr_homoglyphs = str.maketrans({"0": "o", "1": "i", "5": "s"})
+            for line in all_lines:
+                cleaned_line = re.sub(r"[^A-Za-z0-9\s\.\-']", " ", line).strip()
+                words = cleaned_line.split()
+                if not (2 <= len(words) <= 4):
+                    continue
+                # Skip lines that are mostly numeric (stats/years/serials)
+                if sum(ch.isdigit() for ch in cleaned_line) > sum(ch.isalpha() for ch in cleaned_line):
+                    continue
+                de_glitched = cleaned_line.translate(ocr_homoglyphs)
+                if de_glitched.lower() in TEAM_CATALOG:
+                    continue
+                rec = active_catalog.lookup_player(
+                    de_glitched,
+                    sport=sport,
+                    card_year=year,
+                    team=team,
+                    score_cutoff=86.0,
+                )
+                if rec is not None:
+                    catalog_rec = rec
+                    break
+
+        if catalog_rec is not None:
+            player_name = catalog_rec.full_name
+            if sport == Sport.UNKNOWN and catalog_rec.sport != Sport.UNKNOWN:
+                sport = catalog_rec.sport
+            if not team and catalog_rec.team:
+                team = catalog_rec.team
+            if not is_rookie and active_catalog.verify_rookie(catalog_rec, year, set_name):
+                is_rookie = True
 
     detected_parallel = "Base"
     for p_kw in PARALLEL_KEYWORDS:
@@ -592,7 +743,17 @@ def parse_sports_card_from_ocr(
             detected_parallel = p_kw
             break
 
+    variation_tags: list[str] = glossary["variation_tags"]
+    subset = ""
+    if variation_tags:
+        if detected_parallel == "Base":
+            detected_parallel = variation_tags[0]
+        subset = " ".join(variation_tags)
+
     candidates = list(PARALLEL_PRESETS_BY_MAKER.get(maker, ["Base", "Refractor / Silver", "Numbered Parallel"]))
+    for tag in reversed(variation_tags):
+        if tag not in candidates:
+            candidates.insert(0, tag)
     if detected_parallel not in candidates:
         candidates.insert(0, detected_parallel)
     if serial_numbered:
@@ -612,6 +773,8 @@ def parse_sports_card_from_ocr(
         confidence += 0.15
     if team:
         confidence += 0.08
+    if catalog_rec is not None:
+        confidence += 0.04
 
     source = "ppocr_v6_spatial" if spatial_tokens else "offline_ocr_heuristic"
     return CardIdentity(
@@ -621,6 +784,7 @@ def parse_sports_card_from_ocr(
         year=year,
         maker=maker,
         set_name=set_name,
+        subset=subset,
         card_number=card_number,
         parallel=detected_parallel,
         parallel_candidates=candidates,
@@ -629,7 +793,7 @@ def parse_sports_card_from_ocr(
         is_auto=is_auto,
         is_relic=is_relic,
         slab_cert=slab_cert,
-        confidence=round(min(0.92, confidence), 2),
+        confidence=round(min(0.95, confidence), 2),
         source_provider=source,
         raw_ocr_text="\n".join(dict.fromkeys(all_lines))[:2000],
     )

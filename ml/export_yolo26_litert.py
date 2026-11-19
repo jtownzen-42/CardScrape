@@ -1,4 +1,9 @@
-"""Export a fine-tuned Ultralytics YOLO26 model to Google LiteRT (.tflite) for Android."""
+"""Export a fine-tuned Ultralytics YOLO26 segmentation model to Google LiteRT (.tflite) for Android.
+
+Defaults to `yolo26n-seg.pt` instead of `yolo26n-obb.pt` because segmentation masks:
+1. Preserve true 4-corner trapezoidal perspective distortion when cards are photographed at a tilt.
+2. Avoid mobile NPU delegate fallbacks caused by OBB trigonometric (`SIN`/`COS`) decoding ops.
+"""
 
 from __future__ import annotations
 
@@ -20,9 +25,15 @@ def export_model(weights: str, imgsz: int, quantize: str, output_dir: Path) -> N
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Export YOLO26 weights to LiteRT .tflite")
-    parser.add_argument("--weights", default="yolo26n-obb.pt", help="Path to YOLO26 .pt weights")
-    parser.add_argument("--imgsz", type=int, default=640, help="Input image size (640 for detect/obb/seg)")
+    parser = argparse.ArgumentParser(
+        description="Export YOLO26 segmentation weights to LiteRT .tflite (avoids OBB SIN/COS NPU fallback)"
+    )
+    parser.add_argument(
+        "--weights",
+        default="yolo26n-seg.pt",
+        help="Path to YOLO26 .pt weights (default: yolo26n-seg.pt for trapezoid cards & clean LiteRT NPU execution)",
+    )
+    parser.add_argument("--imgsz", type=int, default=640, help="Input image size (640 for seg/detect)")
     parser.add_argument("--quantize", default="w8a32", help="Quantization mode (e.g. w8a32, int8)")
     parser.add_argument(
         "--android-assets",

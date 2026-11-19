@@ -27,6 +27,7 @@ import com.cardscrape.app.vision.CardGeometryProcessor
 import com.cardscrape.app.vision.CardOcrScanner
 import com.cardscrape.app.vision.CenteringCalculator
 import com.cardscrape.app.vision.NormalizedGuideRect
+import com.cardscrape.app.vision.TcdbLinkHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -422,7 +423,55 @@ class CardScrapeViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun updateIdentity(transform: (CardIdentity) -> CardIdentity) {
-        _uiState.update { it.copy(identity = transform(it.identity)) }
+        _uiState.update { state ->
+            val updatedIdentity = transform(state.identity)
+            val refreshedLinks = CenteringCalculator.buildFreeDeepLinks(updatedIdentity)
+            val updatedComps = state.marketComps?.copy(
+                deepLinks = refreshedLinks,
+            )
+            state.copy(
+                identity = updatedIdentity,
+                marketComps = updatedComps,
+            )
+        }
+    }
+
+    /**
+     * Pure client-side TCDB URL parser (zero network requests to tcdb.com):
+     * extracts pid/sid/cid onto identity and immediately refreshes deep links.
+     */
+    fun applyPastedTcdbUrl(url: String): Boolean {
+        val parsed = TcdbLinkHelper.parseTcdbUrl(url)
+        if (parsed == null) {
+            _uiState.update {
+                it.copy(statusMessage = "Paste a valid tcdb.com card, set, or player URL.")
+            }
+            return false
+        }
+        _uiState.update { state ->
+            val updatedIdentity = state.identity.copy(
+                tcdbPid = parsed.pid ?: state.identity.tcdbPid,
+                tcdbSid = parsed.sid ?: state.identity.tcdbSid,
+                tcdbCid = parsed.cid ?: state.identity.tcdbCid,
+            )
+            val refreshedLinks = CenteringCalculator.buildFreeDeepLinks(updatedIdentity)
+            val baseQ = CenteringCalculator.buildBaseQuery(updatedIdentity)
+            val updatedComps = (state.marketComps ?: MarketCompsResponse(
+                queryRaw = "$baseQ -PSA -BGS -SGC",
+                queryGraded = "$baseQ PSA 10",
+            )).copy(deepLinks = refreshedLinks)
+            val linkedParts = listOfNotNull(
+                updatedIdentity.tcdbPid?.let { "pid=$it" },
+                updatedIdentity.tcdbSid?.let { "sid=$it" },
+                updatedIdentity.tcdbCid?.let { "cid=$it" },
+            ).joinToString(", ")
+            state.copy(
+                identity = updatedIdentity,
+                marketComps = updatedComps,
+                statusMessage = "Linked TCDB ($linkedParts)",
+            )
+        }
+        return true
     }
 
     fun updateCenteringAndDefects(
@@ -449,17 +498,33 @@ class CardScrapeViewModel(application: Application) : AndroidViewModel(applicati
                 baseUrl,
                 MarketCompsRequest(identity = state.identity, includeActive = true, includeSold = true),
             )
-            val comps = result.getOrElse {
-                val links = CenteringCalculator.buildFreeDeepLinks(state.identity)
-                val baseQ = CenteringCalculator.buildBaseQuery(state.identity)
-                MarketCompsResponse(
-                    queryRaw = "$baseQ -PSA -BGS -SGC",
-                    queryGraded = "$baseQ PSA 10",
-                    deepLinks = links,
-                    sourcesUsed = listOf("on_device_deep_links"),
-                    warnings = listOf("Backend unreachable — use 130point / eBay Sold links or enter comps manually."),
-                )
-            }
+            val comps = result.fold(
+                onSuccess = { remote ->
+                    val localLinks = CenteringCalculator.buildFreeDeepLinks(state.identity)
+                    val mergedLinks = LinkedHashMap(localLinks).apply {
+                        putAll(remote.deepLinks)
+                        if (
+                            state.identity.tcdbPid != null ||
+                            state.identity.tcdbSid != null ||
+                            state.identity.tcdbCid != null
+                        ) {
+                            putAll(TcdbLinkHelper.buildTcdbDeepLinks(state.identity))
+                        }
+                    }
+                    remote.copy(deepLinks = mergedLinks)
+                },
+                onFailure = {
+                    val links = CenteringCalculator.buildFreeDeepLinks(state.identity)
+                    val baseQ = CenteringCalculator.buildBaseQuery(state.identity)
+                    MarketCompsResponse(
+                        queryRaw = "$baseQ -PSA -BGS -SGC",
+                        queryGraded = "$baseQ PSA 10",
+                        deepLinks = links,
+                        sourcesUsed = listOf("on_device_deep_links"),
+                        warnings = listOf("Backend unreachable — use 130point / eBay Sold links or enter comps manually."),
+                    )
+                },
+            )
             _uiState.update { cur ->
                 val rawStr = cur.manualRawPrice.ifBlank { comps.stats.rawSoldMedian?.toString() ?: "" }
                 val psa9Str = cur.manualPsa9Price.ifBlank { comps.stats.gradedSoldMedians["PSA_9"]?.toString() ?: "" }

@@ -47,6 +47,7 @@ fun SettingsScreen(
     var sgcFee by remember(cur.sgcStandardFee) { mutableStateOf(cur.sgcStandardFee.toString()) }
     var cgcFee by remember(cur.cgcEconomyFee) { mutableStateOf(cur.cgcEconomyFee.toString()) }
     var bgsFee by remember(cur.bgsStandardFee) { mutableStateOf(cur.bgsStandardFee.toString()) }
+    var tagFee by remember(cur.tagStandardFee) { mutableStateOf(cur.tagStandardFee.toString()) }
     var shipTotal by remember(cur.shippingTotal) { mutableStateOf(cur.shippingTotal.toString()) }
     var batchSize by remember(cur.batchSize) { mutableStateOf(cur.batchSize.toString()) }
     var pcHold by remember(cur.personalCollectionHold) { mutableStateOf(cur.personalCollectionHold) }
@@ -208,8 +209,12 @@ fun SettingsScreen(
                     FeeField("BGS Std $", bgsFee, Modifier.weight(1f)) { bgsFee = it }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FeeField("TAG Value $ (No Upcharge)", tagFee, Modifier.weight(1f)) { tagFee = it }
                     FeeField("Round-Trip Ship $", shipTotal, Modifier.weight(1f)) { shipTotal = it }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FeeField("Batch Size", batchSize, Modifier.weight(1f)) { batchSize = it }
+                    Spacer(Modifier.weight(1f))
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -218,7 +223,7 @@ fun SettingsScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Personal Collection Hold (0% Selling Fee)", fontWeight = FontWeight.SemiBold)
-                        Text("Turn off to subtract ~13.25% marketplace fees", style = MaterialTheme.typography.bodySmall)
+                        Text("Turn off to subtract ~13.25% + $0.40/order marketplace fees", style = MaterialTheme.typography.bodySmall)
                     }
                     Spacer(Modifier.width(8.dp))
                     Switch(checked = pcHold, onCheckedChange = { pcHold = it })
@@ -232,6 +237,7 @@ fun SettingsScreen(
                                 sgcStandardFee = sgcFee.toDoubleOrNull() ?: cur.sgcStandardFee,
                                 cgcEconomyFee = cgcFee.toDoubleOrNull() ?: cur.cgcEconomyFee,
                                 bgsStandardFee = bgsFee.toDoubleOrNull() ?: cur.bgsStandardFee,
+                                tagStandardFee = tagFee.toDoubleOrNull() ?: cur.tagStandardFee,
                                 shippingTotal = shipTotal.toDoubleOrNull() ?: cur.shippingTotal,
                                 batchSize = batchSize.toIntOrNull()?.coerceAtLeast(1) ?: cur.batchSize,
                                 personalCollectionHold = pcHold,

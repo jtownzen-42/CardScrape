@@ -4,6 +4,7 @@
 !.env.example
 backend/.byok_tokens.json
 backend/.comps_cache.db
+backend/.players_catalog.db
 
 # Python / uv
 backend/.venv/

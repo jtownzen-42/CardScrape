@@ -1,9 +1,10 @@
 """State-of-the-art local sports-card OCR using RapidOCR (PaddleOCR PP-OCRv6 ONNX).
 
 Performs multi-pass preprocessing tailored for glossy/foil/chrome sports cards:
-1. Clean full-resolution pass.
+1. Clean full-resolution pass with orientation classification (`Global.use_cls=True`).
 2. LAB-space CLAHE contrast enhancement + unsharp mask (recovers silver/gold foil text).
-3. 2x upscaled crops of card-back top corners (card numbers) & footer (copyright year/maker).
+3. Front 90° & 270° rotated vertical edge-strip passes (left 22% & right 22%) for vertical player names & brand banners.
+4. 2x upscaled crops of card-back top corners (card numbers) & footer (copyright year/maker).
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ class SpatialOcrToken:
 def _get_engine():
     from rapidocr import RapidOCR
 
-    return RapidOCR()
+    return RapidOCR(params={"Global.use_cls": True})
 
 
 def _decode_image(image_bytes: bytes) -> np.ndarray | None:
@@ -140,6 +141,70 @@ def _dedupe_tokens(tokens: list[SpatialOcrToken]) -> list[SpatialOcrToken]:
     return kept
 
 
+def _run_vertical_strip_pass(
+    enhanced: np.ndarray,
+    x0f: float,
+    x1f: float,
+) -> list[SpatialOcrToken]:
+    """Run 90° CW and 270° CW (90° CCW) OCR on a vertical front-edge strip and remap coordinates."""
+    h, w = enhanced.shape[:2]
+    x0, x1 = int(w * x0f), int(w * x1f)
+    strip = enhanced[:, x0:x1]
+    if strip.size == 0 or strip.shape[0] < 16 or strip.shape[1] < 16:
+        return []
+
+    engine = _get_engine()
+    strip_w_frac = max(1e-6, x1f - x0f)
+    tokens: list[SpatialOcrToken] = []
+
+    for rot_code in (cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE):
+        rotated = cv2.rotate(strip, rot_code)
+        out = engine(rotated)
+        if out is None or out.txts is None or out.boxes is None or out.scores is None:
+            continue
+        rh, rw = rotated.shape[:2]
+        if rh <= 0 or rw <= 0:
+            continue
+
+        for box, text, score in zip(out.boxes, out.txts, out.scores):
+            cleaned = str(text).strip()
+            conf = float(score)
+            # Ignore stray single-char fragments sliced at strip boundary
+            if len(cleaned) < 2 or conf < 0.50:
+                continue
+            pts = np.asarray(box, dtype=np.float32)
+            if pts.shape[0] < 4:
+                continue
+            cx_rot = float(np.mean(pts[:, 0])) / rw
+            cy_rot = float(np.mean(pts[:, 1])) / rh
+            box_h_rot = float(np.max(pts[:, 1]) - np.min(pts[:, 1])) / rh
+
+            if rot_code == cv2.ROTATE_90_CLOCKWISE:
+                sx = cy_rot
+                sy = 1.0 - cx_rot
+            else:  # cv2.ROTATE_90_COUNTERCLOCKWISE (270° CW)
+                sx = 1.0 - cy_rot
+                sy = cx_rot
+
+            global_x = max(0.0, min(1.0, x0f + sx * strip_w_frac))
+            global_y = max(0.0, min(1.0, sy))
+            # Scale vertical font height proportionally into front-card height prominence
+            global_h = max(0.0, min(1.0, box_h_rot * strip_w_frac))
+
+            tokens.append(
+                SpatialOcrToken(
+                    text=cleaned,
+                    confidence=conf,
+                    x_norm=global_x,
+                    y_norm=global_y,
+                    height_norm=global_h,
+                    side="front",
+                    zone=_classify_zone(global_x, global_y),
+                )
+            )
+    return tokens
+
+
 def extract_spatial_ocr(
     image_bytes: bytes | None,
     side: Literal["front", "back"],
@@ -159,7 +224,12 @@ def extract_spatial_ocr(
     enhanced = _enhance_foil_contrast(bgr)
     tokens.extend(_run_rapidocr_on_array(enhanced, side=side))
 
-    # Pass 3 (Back only): 2x upscaled top-left, top-right, and footer crops for tiny card # & copyright
+    # Pass 3 (Front only): 90° & 270° rotated vertical edge strips (left 22% & right 22%)
+    if side == "front":
+        for x0f, x1f in ((0.0, 0.22), (0.78, 1.0)):
+            tokens.extend(_run_vertical_strip_pass(enhanced, x0f=x0f, x1f=x1f))
+
+    # Pass 4 (Back only): 2x upscaled top-left, top-right, and footer crops for tiny card # & copyright
     if side == "back":
         h, w = enhanced.shape[:2]
         regions = [

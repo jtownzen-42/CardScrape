@@ -12,8 +12,9 @@ class SettingsStore(context: Context) {
             backendUrl = prefs.getString("backend_url", "http://127.0.0.1:8088") ?: "http://127.0.0.1:8088",
             psaValueFee = prefs.getFloat("psa_value_fee", 39.99f).toDouble(),
             sgcStandardFee = prefs.getFloat("sgc_standard_fee", 50.0f).toDouble(),
-            cgcEconomyFee = prefs.getFloat("cgc_economy_fee", 15.0f).toDouble(),
+            cgcEconomyFee = prefs.getFloat("cgc_economy_fee", 20.0f).toDouble(),
             bgsStandardFee = prefs.getFloat("bgs_standard_fee", 35.0f).toDouble(),
+            tagStandardFee = prefs.getFloat("tag_standard_fee", 29.95f).toDouble(),
             shippingTotal = prefs.getFloat("shipping_total", 22.0f).toDouble(),
             batchSize = prefs.getInt("batch_size", 1).coerceAtLeast(1),
             sellingFeePct = prefs.getFloat("selling_fee_pct", 0.1325f).toDouble(),
@@ -28,6 +29,7 @@ class SettingsStore(context: Context) {
             .putFloat("sgc_standard_fee", settings.sgcStandardFee.toFloat())
             .putFloat("cgc_economy_fee", settings.cgcEconomyFee.toFloat())
             .putFloat("bgs_standard_fee", settings.bgsStandardFee.toFloat())
+            .putFloat("tag_standard_fee", settings.tagStandardFee.toFloat())
             .putFloat("shipping_total", settings.shippingTotal.toFloat())
             .putInt("batch_size", settings.batchSize.coerceAtLeast(1))
             .putFloat("selling_fee_pct", settings.sellingFeePct.toFloat())
@@ -38,8 +40,10 @@ class SettingsStore(context: Context) {
     fun toCustomFees(settings: UserFeeSettings): List<GraderTierFee> = listOf(
         GraderTierFee("PSA", "Value", settings.psaValueFee, 500.0),
         GraderTierFee("PSA", "Standard", maxOf(settings.psaValueFee + 20.0, 59.99), 1000.0),
+        GraderTierFee("PSA", "Priority", maxOf(settings.psaValueFee + 40.0, 79.99), 1500.0),
         GraderTierFee("SGC", "Standard", settings.sgcStandardFee, 1500.0),
-        GraderTierFee("CGC", "Economy", settings.cgcEconomyFee, 500.0),
+        GraderTierFee("CGC", "Economy", settings.cgcEconomyFee, 1000.0),
         GraderTierFee("BGS", "Standard", settings.bgsStandardFee, 1000.0),
+        GraderTierFee("TAG", "Value", settings.tagStandardFee, null),
     )
 }

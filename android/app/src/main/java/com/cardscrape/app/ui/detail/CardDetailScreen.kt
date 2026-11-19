@@ -1,7 +1,8 @@
 package com.cardscrape.app.ui.detail
 
-import android.content.Intent
-import android.net.Uri
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -28,8 +29,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -69,6 +73,8 @@ import com.cardscrape.app.data.model.DefectInputs
 import com.cardscrape.app.data.model.Sport
 import com.cardscrape.app.ui.CardScrapeUiState
 import com.cardscrape.app.ui.ScanSlot
+import com.cardscrape.app.vision.CenteringCalculator
+import com.cardscrape.app.vision.TcdbLinkHelper
 import kotlin.math.round
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -84,6 +90,7 @@ fun CardDetailScreen(
     onUpdateManualPrices: (String, String, String) -> Unit,
     onUpdateNotes: (String) -> Unit,
     onSaveToVault: () -> Unit,
+    onLinkTcdbUrl: ((String) -> Boolean)? = null,
 ) {
     val context = LocalContext.current
     val identity = uiState.identity
@@ -293,6 +300,54 @@ fun CardDetailScreen(
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                 )
+
+                // 1-tap Slab Cert verification (PSA / SGC / BGS / CGC / TAG) via Chrome Custom Tabs
+                val certUrl = TcdbLinkHelper.buildCertVerifyUrl(identity.slabGrader, identity.slabCert)
+                if (certUrl != null && !identity.slabCert.isNullOrBlank()) {
+                    val certGrader = TcdbLinkHelper.inferGraderFromCert(identity.slabGrader, identity.slabCert)
+                    OutlinedButton(
+                        onClick = { TcdbLinkHelper.openInCustomTab(context, certUrl) },
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Icon(Icons.Default.VerifiedUser, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Verify $certGrader Slab Cert #${identity.slabCert}", maxLines = 1)
+                    }
+                }
+
+                // Surface PSA Population / Gem Rate prior & linked TCDB IDs when present
+                val metadataBadges = buildList {
+                    if (identity.psaTotalPop != null) {
+                        val gemStr = identity.psaGemRate?.let { " • Gem ${"%.1f".format(it * 100)}%" } ?: ""
+                        add("PSA Pop: ${identity.psaTotalPop}$gemStr")
+                    }
+                    val tcdbParts = listOfNotNull(
+                        identity.tcdbPid?.let { "pid $it" },
+                        identity.tcdbSid?.let { "sid $it" },
+                        identity.tcdbCid?.let { "cid $it" },
+                    )
+                    if (tcdbParts.isNotEmpty()) {
+                        add("TCDB Linked: ${tcdbParts.joinToString(" / ")}")
+                    }
+                }
+                if (metadataBadges.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        metadataBadges.forEach { badge ->
+                            Text(
+                                text = badge,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -689,35 +744,254 @@ fun CardDetailScreen(
                     )
                 }
 
-                // Always-free $0 deep links to 130point, eBay Sold, and TCDB Checklist
-                val links = uiState.marketComps?.deepLinks ?: emptyMap()
-                if (links.isNotEmpty()) {
-                    Text("Free Instant Comp & Checklist Lookups ($0/mo):", style = MaterialTheme.typography.labelMedium)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        val buttonSpecs = listOf(
-                            "130point_all" to "130point Sold",
-                            "ebay_sold_raw" to "eBay Sold (Raw)",
-                            "ebay_sold_psa10" to "eBay Sold (PSA 10)",
-                            "ebay_sold_psa9" to "eBay Sold (PSA 9)",
-                            "tcdb_checklist" to "TCDB Checklist",
-                        )
-                        buttonSpecs.forEach { (key, label) ->
-                            val url = links[key]
-                            if (!url.isNullOrBlank()) {
-                                OutlinedButton(
-                                    onClick = {
-                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                                        context.startActivity(intent)
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                ) {
-                                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text(label, maxLines = 1, softWrap = false)
-                                }
+                // Always-free $0 deep links split into Market Comps/Pop Reports & TCDB Checklists/Variations
+                val effectiveLinks = remember(identity, uiState.marketComps?.deepLinks) {
+                    val local = CenteringCalculator.buildFreeDeepLinks(identity)
+                    val merged = LinkedHashMap(local)
+                    uiState.marketComps?.deepLinks?.let { merged.putAll(it) }
+                    if (identity.tcdbPid != null || identity.tcdbSid != null || identity.tcdbCid != null) {
+                        merged.putAll(TcdbLinkHelper.buildTcdbDeepLinks(identity))
+                    }
+                    merged
+                }
+
+                var showLinkTcdbDialog by remember { mutableStateOf(false) }
+                var tcdbUrlInput by remember { mutableStateOf("") }
+                var tcdbUrlError by remember { mutableStateOf<String?>(null) }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                Text(
+                    "Market Comps & Pop Reports ($0/mo)",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    // 130point: copy clean space-separated query (no -PSA booleans) + open in Custom Tab
+                    OutlinedButton(
+                        onClick = {
+                            val salesUrl = effectiveLinks["130point_sales"]
+                                ?: effectiveLinks["130point_all"]
+                                ?: TcdbLinkHelper.DEFAULT_130POINT_SALES_URL
+                            TcdbLinkHelper.copyAndOpen130Point(context, identity, salesUrl)
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("130point (Copy+Open)", maxLines = 1, softWrap = false)
+                    }
+
+                    val directCompButtons = listOf(
+                        "ebay_sold_raw" to "eBay Sold (Raw)",
+                        "ebay_sold_psa10" to "eBay Sold (PSA 10)",
+                        "ebay_sold_psa9" to "eBay Sold (PSA 9)",
+                    )
+                    directCompButtons.forEach { (key, label) ->
+                        val url = effectiveLinks[key]
+                        if (!url.isNullOrBlank()) {
+                            OutlinedButton(
+                                onClick = { TcdbLinkHelper.openInCustomTab(context, url) },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(label, maxLines = 1, softWrap = false)
                             }
                         }
                     }
+
+                    // GemRate Universal Pop Report (copy clean query + open Custom Tab)
+                    val gemRateUrl = effectiveLinks["gemrate_pop"] ?: TcdbLinkHelper.DEFAULT_GEMRATE_URL
+                    OutlinedButton(
+                        onClick = { TcdbLinkHelper.copyAndOpenGemRate(context, identity, gemRateUrl) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("GemRate Pop", maxLines = 1, softWrap = false)
+                    }
+
+                    val comcUrl = effectiveLinks["comc"] ?: effectiveLinks["comc_raw"]
+                    if (!comcUrl.isNullOrBlank()) {
+                        OutlinedButton(
+                            onClick = { TcdbLinkHelper.openInCustomTab(context, comcUrl) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("COMC", maxLines = 1, softWrap = false)
+                        }
+                    }
+
+                    val scpUrl = effectiveLinks["sportscardspro_web"]
+                    if (!scpUrl.isNullOrBlank()) {
+                        OutlinedButton(
+                            onClick = { TcdbLinkHelper.openInCustomTab(context, scpUrl) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("SportsCardsPro", maxLines = 1, softWrap = false)
+                        }
+                    }
+                }
+
+                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "TCDB Checklists & Variations ($0/mo)",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(
+                        onClick = {
+                            tcdbUrlError = null
+                            showLinkTcdbDialog = true
+                        },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Link TCDB URL", maxLines = 1, softWrap = false)
+                    }
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val tcdbButtons = buildList {
+                        if (identity.tcdbSid != null && identity.tcdbCid != null) {
+                            add("tcdb_view_card" to "TCDB Card")
+                            add("tcdb_card_price" to "TCDB Median $")
+                        }
+                        if (identity.tcdbPid != null) {
+                            add("tcdb_player" to "TCDB Player")
+                        } else if (identity.playerName.isNotBlank()) {
+                            add("tcdb_player" to "TCDB Player Search")
+                        }
+                        add("tcdb_checklist" to if (identity.tcdbSid != null) "TCDB Checklist" else "TCDB Search")
+                        if (identity.tcdbSid == null) {
+                            add("tcdb_set_search" to "Set Search")
+                        }
+                        add("tcdb_year_sets" to (identity.year?.let { "Year Sets ($it)" } ?: "Year Sets"))
+                        if (identity.tcdbSid != null) {
+                            add("tcdb_parallels" to "Parallels")
+                            add("tcdb_errors" to "Errors")
+                        }
+                        add("tcdb_image_search" to "Image Search")
+                    }
+                    tcdbButtons.forEach { (key, label) ->
+                        val url = effectiveLinks[key]
+                        if (!url.isNullOrBlank()) {
+                            OutlinedButton(
+                                onClick = { TcdbLinkHelper.openInCustomTab(context, url) },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(label, maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+                }
+
+                if (showLinkTcdbDialog) {
+                    AlertDialog(
+                        onDismissRequest = { showLinkTcdbDialog = false },
+                        title = { Text("Link TCDB URL") },
+                        text = {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    "Paste a tcdb.com card, checklist, inserts, or player URL to lock sid/cid/pid into your Vault (zero scraping — parsed offline).",
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                OutlinedTextField(
+                                    value = tcdbUrlInput,
+                                    onValueChange = {
+                                        tcdbUrlInput = it
+                                        tcdbUrlError = null
+                                    },
+                                    label = { Text("https://www.tcdb.com/...") },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    singleLine = false,
+                                    maxLines = 3,
+                                    isError = tcdbUrlError != null,
+                                )
+                                if (tcdbUrlError != null) {
+                                    Text(
+                                        text = tcdbUrlError!!,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        val clipText = clipboard?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                                        if (clipText.isNotBlank()) {
+                                            tcdbUrlInput = clipText.trim()
+                                            tcdbUrlError = null
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Paste from Clipboard")
+                                }
+                            }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showLinkTcdbDialog = false }) {
+                                Text("Cancel")
+                            }
+                        },
+                        confirmButton = {
+                            Button(
+                                onClick = {
+                                    val parsed = TcdbLinkHelper.parseTcdbUrl(tcdbUrlInput)
+                                    if (parsed == null) {
+                                        tcdbUrlError = "Could not extract TCDB sid, cid, or pid from that URL."
+                                    } else {
+                                        val applied = onLinkTcdbUrl?.invoke(tcdbUrlInput) ?: run {
+                                            onUpdateIdentity { cur ->
+                                                cur.copy(
+                                                    tcdbPid = parsed.pid ?: cur.tcdbPid,
+                                                    tcdbSid = parsed.sid ?: cur.tcdbSid,
+                                                    tcdbCid = parsed.cid ?: cur.tcdbCid,
+                                                )
+                                            }
+                                            true
+                                        }
+                                        if (applied) {
+                                            val parts = listOfNotNull(
+                                                parsed.pid?.let { "pid=$it" },
+                                                parsed.sid?.let { "sid=$it" },
+                                                parsed.cid?.let { "cid=$it" },
+                                            ).joinToString(", ")
+                                            Toast.makeText(
+                                                context,
+                                                "Linked TCDB ($parts) — tap Save to persist",
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
+                                            tcdbUrlInput = ""
+                                            showLinkTcdbDialog = false
+                                        }
+                                    }
+                                }
+                            ) {
+                                Text("Link")
+                            }
+                        },
+                    )
                 }
             }
         }

@@ -23,6 +23,7 @@ from app.providers.market_provider import fetch_market_comps
 from app.providers.vision_provider import identify_card
 from app.services.cache import CompsCache
 from app.services.centering import estimate_grade
+from app.services.player_catalog import get_default_player_catalog
 from app.services.roi import evaluate_roi
 
 comps_cache = CompsCache()
@@ -46,6 +47,12 @@ app.add_middleware(
 async def health() -> dict[str, str]:
     """Liveness probe used by the Android app's Test Connection button."""
     return {"status": "ok", "service": "cardscrape-backend", "version": "0.1.0"}
+
+
+@app.get("/api/v1/catalog/stats")
+async def catalog_stats() -> dict[str, object]:
+    """Report local Big-4 SQLite player catalog availability and per-sport counts."""
+    return get_default_player_catalog().get_stats()
 
 
 @app.get("/api/v1/providers", response_model=list[ProviderStatus])
@@ -79,6 +86,7 @@ async def identify_endpoint(
         ocr_text=ocr_text,
         slab_cert=slab_cert,
         settings=settings,
+        cache=comps_cache,
     )
     return IdentifyResponse(identity=identity, warnings=warnings)
 

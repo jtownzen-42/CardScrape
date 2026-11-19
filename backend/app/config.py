@@ -46,7 +46,7 @@ class Settings(BaseSettings):
     ebay_client_secret: str = ""
     psa_api_token: str = ""
     local_vlm_base_url: str = ""
-    local_vlm_model: str = "qwen2.5vl"
+    local_vlm_model: str = "qwen3-vl:4b"
 
 
 def _read_byok_overrides(store_path: Path | None = None) -> dict[str, str]:
@@ -117,7 +117,7 @@ def get_provider_statuses(settings: Settings) -> list[ProviderStatus]:
             category="identification",
             status="active_free",
             cost_tier="$0/mo (local)",
-            notes="Multi-pass PaddleOCR v6 + CLAHE foil contrast + back corner/footer upscaling + RapidFuzz Big-4 lexicon.",
+            notes="Multi-pass PaddleOCR v6 (use_cls) + CLAHE foil contrast + 90/270° vertical front strips + back corner/footer upscaling + Big-4 player catalog.",
         ),
         ProviderStatus(
             id="wikipedia_athlete_verify",
@@ -129,12 +129,12 @@ def get_provider_statuses(settings: Settings) -> list[ProviderStatus]:
         ),
         ProviderStatus(
             id="local_vlm",
-            label="Local Vision LLM (Ollama / OpenAI-compatible)",
+            label="Local Vision LLM (Ollama / llama-server Vulkan)",
             category="identification",
             status="active_free" if settings.local_vlm_base_url.strip() else "not_configured",
             cost_tier="$0/mo (local)",
             masked_preview=settings.local_vlm_base_url.strip() or None,
-            notes=f"Model: {settings.local_vlm_model}. Runs locally on your PC GPU/CPU.",
+            notes=f"Model: {settings.local_vlm_model}. Runs locally at $0/mo (Windows AMD RX 5700 XT: use OLLAMA_VULKAN=1 or llama-server --device Vulkan0).",
         ),
         ProviderStatus(
             id="gemini",
@@ -150,9 +150,9 @@ def get_provider_statuses(settings: Settings) -> list[ProviderStatus]:
             label="CardSight AI",
             category="identification",
             status="active_token" if settings.cardsight_api_key.strip() else "not_configured",
-            cost_tier="BYOK (Free tier ~750/mo)",
+            cost_tier="BYOK (Free tier: 750/mo, no CC)",
             masked_preview=mask_secret(settings.cardsight_api_key),
-            notes="Fast sports & TCG visual catalog identification.",
+            notes="Official /v1/identify/card visual ID, slab cert reading, parallelSuggestions & cached /v1/catalog/parallels.",
         ),
         ProviderStatus(
             id="psa",
