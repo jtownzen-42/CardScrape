@@ -75,7 +75,9 @@ fun CardScrapeApp(viewModel: CardScrapeViewModel = viewModel()) {
                 ScanScreen(
                     uiState = uiState,
                     onSelectSlot = viewModel::selectScanSlot,
-                    onBitmapCaptured = viewModel::processBitmapForActiveSlot,
+                    onBitmapCaptured = { bmp, guideRect ->
+                        viewModel.processBitmapForActiveSlot(bmp, guideRect)
+                    },
                     onUriPicked = viewModel::processUriForActiveSlot,
                     onAnalyzeClick = {
                         viewModel.analyzeCurrentScan {

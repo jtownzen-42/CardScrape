@@ -18,6 +18,14 @@ import org.opencv.imgproc.Imgproc
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.hypot
+import kotlin.math.round
+
+data class NormalizedGuideRect(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+)
 
 data class ProcessedCardImage(
     val flattenedBitmap: Bitmap,
@@ -40,14 +48,14 @@ object CardGeometryProcessor {
         return opencvInitialized
     }
 
-    fun loadBitmapFromUri(context: Context, uri: Uri, maxDim: Int = 2000): Bitmap? {
+    fun loadBitmapFromUri(context: Context, uri: Uri, maxDim: Int = 2200): Bitmap? {
         val raw = context.contentResolver.openInputStream(uri)?.use { stream ->
             BitmapFactory.decodeStream(stream)
         } ?: return null
         return scaleDownIfNeeded(raw, maxDim)
     }
 
-    fun scaleDownIfNeeded(bitmap: Bitmap, maxDim: Int = 2000): Bitmap {
+    fun scaleDownIfNeeded(bitmap: Bitmap, maxDim: Int = 2200): Bitmap {
         val largest = maxOf(bitmap.width, bitmap.height)
         if (largest <= maxDim) return bitmap
         val scale = maxDim.toFloat() / largest.toFloat()
@@ -57,24 +65,97 @@ object CardGeometryProcessor {
     }
 
     /**
-     * Detect card 4-corner quad using OpenCV, apply perspective warp into standard
-     * 2.5 : 3.5 card proportions (750 x 1050), extract 4 full-res corner crops, and
-     * measure Laplacian sharpness + glare ratio.
+     * Crop a Bitmap to the normalized viewfinder guide box (with an optional extra margin
+     * so OpenCV contour detection still sees the full outer border of the card).
+     */
+    fun cropToGuideRect(
+        bitmap: Bitmap,
+        guide: NormalizedGuideRect?,
+        extraMarginFraction: Float = 0.0f,
+    ): Bitmap {
+        if (guide == null) return bitmap
+        val w = bitmap.width.toFloat()
+        val h = bitmap.height.toFloat()
+        val boxW = (guide.right - guide.left) * w
+        val boxH = (guide.bottom - guide.top) * h
+        val padX = boxW * extraMarginFraction
+        val padY = boxH * extraMarginFraction
+
+        val x0 = (guide.left * w - padX).toInt().coerceIn(0, bitmap.width - 1)
+        val y0 = (guide.top * h - padY).toInt().coerceIn(0, bitmap.height - 1)
+        val x1 = (guide.right * w + padX).toInt().coerceIn(x0 + 1, bitmap.width)
+        val y1 = (guide.bottom * h + padY).toInt().coerceIn(y0 + 1, bitmap.height)
+        return Bitmap.createBitmap(bitmap, x0, y0, x1 - x0, y1 - y0)
+    }
+
+    /**
+     * Process a dedicated close-up corner macro photo: crop cleanly to the corner reticle
+     * region without full-card quad distortion, and measure sharpness + glare.
+     */
+    fun processCornerMacroBitmap(
+        context: Context,
+        inputBitmap: Bitmap,
+        slotTag: String,
+        guideRect: NormalizedGuideRect? = null,
+    ): ProcessedCardImage {
+        val cardsDir = File(context.filesDir, "scans").apply { mkdirs() }
+        val ts = System.currentTimeMillis()
+        val outFile = File(cardsDir, "${slotTag}_${ts}.jpg")
+
+        val cropped = cropToGuideRect(inputBitmap, guideRect, extraMarginFraction = 0.04f)
+        val finalBmp = scaleDownIfNeeded(cropped, maxDim = 1200)
+
+        var sharpness = 100.0
+        var glare = 0.0
+        if (ensureOpenCv()) {
+            val mat = Mat()
+            val gray = Mat()
+            Utils.bitmapToMat(finalBmp, mat)
+            Imgproc.cvtColor(mat, gray, Imgproc.COLOR_RGBA2GRAY)
+            sharpness = computeLaplacianVariance(gray)
+            glare = computeGlareRatio(gray)
+            mat.release()
+            gray.release()
+        }
+
+        saveJpeg(finalBmp, outFile, quality = 95)
+        return ProcessedCardImage(
+            flattenedBitmap = finalBmp,
+            savedFilePath = outFile.absolutePath,
+            cornerCropPaths = listOf(outFile.absolutePath),
+            sharpnessScore = sharpness,
+            glareRatio = glare,
+            perspectiveWarped = false,
+            estimatedLeftPct = 50.0,
+            estimatedTopPct = 50.0,
+        )
+    }
+
+    /**
+     * Detect card 4-corner quad using OpenCV inside the guided ROI, apply perspective warp
+     * into standard 2.5 : 3.5 card proportions (750 x 1050), estimate initial centering,
+     * extract 4 corner crops, and measure Laplacian sharpness + glare ratio.
      */
     fun processCardBitmap(
         context: Context,
         inputBitmap: Bitmap,
         slotTag: String,
+        guideRect: NormalizedGuideRect? = null,
     ): ProcessedCardImage {
         val cardsDir = File(context.filesDir, "scans").apply { mkdirs() }
         val ts = System.currentTimeMillis()
         val mainFile = File(cardsDir, "${slotTag}_${ts}.jpg")
 
+        // First crop around the viewfinder guide box (+12% margin) so desk clutter is ignored
+        val roiBitmap = cropToGuideRect(inputBitmap, guideRect, extraMarginFraction = 0.12f)
+        // Exact guide-box fallback if background contrast is low and contour detection misses
+        val tightGuideBitmap = cropToGuideRect(inputBitmap, guideRect, extraMarginFraction = 0.0f)
+
         if (!ensureOpenCv()) {
-            saveJpeg(inputBitmap, mainFile)
-            val crops = sliceCornerCrops(inputBitmap, cardsDir, "${slotTag}_${ts}")
+            saveJpeg(tightGuideBitmap, mainFile)
+            val crops = sliceCornerCrops(tightGuideBitmap, cardsDir, "${slotTag}_${ts}")
             return ProcessedCardImage(
-                flattenedBitmap = inputBitmap,
+                flattenedBitmap = tightGuideBitmap,
                 savedFilePath = mainFile.absolutePath,
                 cornerCropPaths = crops,
                 sharpnessScore = 100.0,
@@ -84,7 +165,7 @@ object CardGeometryProcessor {
         }
 
         val srcMat = Mat()
-        Utils.bitmapToMat(inputBitmap, srcMat)
+        Utils.bitmapToMat(roiBitmap, srcMat)
         val gray = Mat()
         Imgproc.cvtColor(srcMat, gray, Imgproc.COLOR_RGBA2GRAY)
 
@@ -92,7 +173,7 @@ object CardGeometryProcessor {
         val glareRatio = computeGlareRatio(gray)
 
         val corners = detectCardCorners(gray)
-        var warpedBitmap = inputBitmap
+        var warpedBitmap = tightGuideBitmap
         var warped = false
 
         if (corners != null) {
@@ -138,9 +219,46 @@ object CardGeometryProcessor {
     }
 
     /**
-     * Estimate initial L/R and T/B border centering percentages using Sobel gradient
-     * projection profiles along the outer 18% margins of the flattened card.
+     * Lightweight real-time sharpness check for CameraX ImageAnalysis luma plane.
      */
+    fun estimateLumaSharpness(yBytes: ByteArray, width: Int, height: Int, rowStride: Int): Double {
+        if (width < 32 || height < 32) return 0.0
+        val x0 = width / 4
+        val x1 = (width * 3) / 4
+        val y0 = height / 4
+        val y1 = (height * 3) / 4
+        val step = 4
+        var sum = 0.0
+        var sumSq = 0.0
+        var count = 0
+
+        var y = y0 + step
+        while (y < y1 - step) {
+            val rowOff = y * rowStride
+            val prevOff = (y - step) * rowStride
+            val nextOff = (y + step) * rowStride
+            var x = x0 + step
+            while (x < x1 - step) {
+                if (nextOff + x < yBytes.size && prevOff + x >= 0) {
+                    val c = yBytes[rowOff + x].toInt() and 0xFF
+                    val l = yBytes[rowOff + x - step].toInt() and 0xFF
+                    val r = yBytes[rowOff + x + step].toInt() and 0xFF
+                    val u = yBytes[prevOff + x].toInt() and 0xFF
+                    val d = yBytes[nextOff + x].toInt() and 0xFF
+                    val lap = (4 * c - l - r - u - d).toDouble()
+                    sum += lap
+                    sumSq += lap * lap
+                    count++
+                }
+                x += step
+            }
+            y += step
+        }
+        if (count == 0) return 0.0
+        val mean = sum / count
+        return (sumSq / count) - (mean * mean)
+    }
+
     private fun estimateCenteringPct(bitmap: Bitmap): Pair<Double, Double> {
         return runCatching {
             val mat = Mat()
@@ -217,7 +335,7 @@ object CardGeometryProcessor {
                 .coerceIn(35.0, 65.0)
             val topPct = ((bestTop.toDouble() / (bestTop + bestBottomDist).coerceAtLeast(1)) * 100.0)
                 .coerceIn(35.0, 65.0)
-            Pair(kotlin.math.round(leftPct * 10.0) / 10.0, kotlin.math.round(topPct * 10.0) / 10.0)
+            Pair(round(leftPct * 10.0) / 10.0, round(topPct * 10.0) / 10.0)
         }.getOrDefault(Pair(50.0, 50.0))
     }
 
@@ -262,7 +380,7 @@ object CardGeometryProcessor {
 
         for (contour in contours) {
             val area = Imgproc.contourArea(contour)
-            if (area < imgArea * 0.15) continue
+            if (area < imgArea * 0.25) continue
             val contour2f = MatOfPoint2f(*contour.toArray())
             val peri = Imgproc.arcLength(contour2f, true)
             val approx = MatOfPoint2f()
@@ -298,8 +416,7 @@ object CardGeometryProcessor {
         val height = hypot(ordered[3].x - ordered[0].x, ordered[3].y - ordered[0].y)
         if (width < 40 || height < 40) return false
         val ratio = minOf(width, height) / maxOf(width, height)
-        // Standard 2.5 x 3.5 card ratio is ~0.714; allow perspective tolerance
-        return ratio in 0.50..0.90
+        return ratio in 0.55..0.88
     }
 
     private fun sliceCornerCrops(bitmap: Bitmap, dir: File, prefix: String): List<String> {

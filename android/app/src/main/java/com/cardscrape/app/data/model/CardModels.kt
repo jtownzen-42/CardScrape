@@ -234,6 +234,7 @@ data class VaultCardRecord(
     val frontImagePath: String? = null,
     val backImagePath: String? = null,
     val rakingImagePath: String? = null,
+    val cornerImagePaths: List<String> = emptyList(),
     val centering: CenteringInput = CenteringInput(),
     val defects: DefectInputs = DefectInputs(),
     val projectedPsaGrade: Int = 9,

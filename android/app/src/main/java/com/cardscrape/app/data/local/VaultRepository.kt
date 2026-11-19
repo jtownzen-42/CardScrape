@@ -12,7 +12,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 class VaultRepository(context: Context) :
-    SQLiteOpenHelper(context, "cardscrape_vault.db", null, 1) {
+    SQLiteOpenHelper(context, "cardscrape_vault.db", null, 2) {
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
@@ -30,6 +30,7 @@ class VaultRepository(context: Context) :
                 front_image_path TEXT,
                 back_image_path TEXT,
                 raking_image_path TEXT,
+                corner_paths_json TEXT NOT NULL DEFAULT '[]',
                 projected_psa_grade INTEGER NOT NULL,
                 raw_value_usd REAL,
                 psa9_value_usd REAL,
@@ -42,7 +43,13 @@ class VaultRepository(context: Context) :
         )
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            runCatching {
+                db.execSQL("ALTER TABLE vault_cards ADD COLUMN corner_paths_json TEXT NOT NULL DEFAULT '[]'")
+            }
+        }
+    }
 
     fun saveCard(record: VaultCardRecord): Long {
         val values = ContentValues().apply {
@@ -55,6 +62,7 @@ class VaultRepository(context: Context) :
             put("front_image_path", record.frontImagePath)
             put("back_image_path", record.backImagePath)
             put("raking_image_path", record.rakingImagePath)
+            put("corner_paths_json", json.encodeToString(record.cornerImagePaths))
             put("projected_psa_grade", record.projectedPsaGrade)
             if (record.rawValueUsd != null) put("raw_value_usd", record.rawValueUsd) else putNull("raw_value_usd")
             if (record.psa9ValueUsd != null) put("psa9_value_usd", record.psa9ValueUsd) else putNull("psa9_value_usd")
@@ -97,6 +105,13 @@ class VaultRepository(context: Context) :
                     return if (cursor.isNull(idx)) null else cursor.getDouble(idx)
                 }
 
+                val cornerPaths = runCatching {
+                    val colIdx = cursor.getColumnIndex("corner_paths_json")
+                    if (colIdx >= 0 && !cursor.isNull(colIdx)) {
+                        json.decodeFromString<List<String>>(cursor.getString(colIdx))
+                    } else emptyList()
+                }.getOrDefault(emptyList())
+
                 rows += VaultCardRecord(
                     id = cursor.getLong(cursor.getColumnIndexOrThrow("id")),
                     createdAtEpochMs = cursor.getLong(cursor.getColumnIndexOrThrow("created_at_ms")),
@@ -104,6 +119,7 @@ class VaultRepository(context: Context) :
                     frontImagePath = cursor.getString(cursor.getColumnIndexOrThrow("front_image_path")),
                     backImagePath = cursor.getString(cursor.getColumnIndexOrThrow("back_image_path")),
                     rakingImagePath = cursor.getString(cursor.getColumnIndexOrThrow("raking_image_path")),
+                    cornerImagePaths = cornerPaths,
                     centering = centering,
                     defects = defects,
                     projectedPsaGrade = cursor.getInt(cursor.getColumnIndexOrThrow("projected_psa_grade")),

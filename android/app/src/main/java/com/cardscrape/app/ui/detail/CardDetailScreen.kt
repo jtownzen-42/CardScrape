@@ -4,6 +4,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,7 +27,9 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -40,6 +43,10 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -313,47 +320,93 @@ fun CardDetailScreen(
                     valueRange = 25f..75f,
                 )
 
-                // 2x2 Zoomed Corner Loupe Grid + AI Inspect button
-                val cornerCrops = uiState.frontCapture?.cornerCropPaths ?: emptyList()
+                // 2x2 Dedicated Macro Corner Loupe Grid (tap any corner for full-screen zoom) + AI Inspect
+                val cornerPaths = uiState.bestCornerPathsInDisplayOrder
+                var zoomedCorner by remember { mutableStateOf<Pair<String, String>?>(null) }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Corner Loupe & Surface Inspection", style = MaterialTheme.typography.labelLarge)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("4-Corner Macro Loupe", style = MaterialTheme.typography.labelLarge)
+                        Text(
+                            "Tap any corner photo for close-up inspection",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     OutlinedButton(onClick = onAiInspectCorners, enabled = !uiState.isBusy) {
                         Text("AI Inspect")
                     }
                 }
-                if (cornerCrops.size == 4) {
-                    val labels = listOf("Top-Left", "Top-Right", "Bottom-Right", "Bottom-Left")
-                    val order = listOf(0, 1, 3, 2) // Display TL, TR on top row; BL, BR on bottom row
+                if (cornerPaths.any { it != null }) {
+                    val labels = listOf("Top-Left", "Top-Right", "Bottom-Left", "Bottom-Right")
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(order.take(2), order.drop(2)).forEach { rowIndices ->
+                        listOf(listOf(0, 1), listOf(2, 3)).forEach { rowIndices ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 rowIndices.forEach { idx ->
+                                    val path = cornerPaths.getOrNull(idx)
                                     Column(
                                         modifier = Modifier.weight(1f),
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                     ) {
-                                        AsyncImage(
-                                            model = cornerCrops[idx],
-                                            contentDescription = labels[idx],
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(84.dp)
-                                                .clip(RoundedCornerShape(8.dp)),
-                                        )
+                                        if (path != null) {
+                                            AsyncImage(
+                                                model = path,
+                                                contentDescription = labels[idx],
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(104.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable { zoomedCorner = labels[idx] to path },
+                                            )
+                                        } else {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(104.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Text("No shot", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                        }
                                         Text(labels[idx], style = MaterialTheme.typography.labelSmall)
                                     }
                                 }
                             }
                         }
                     }
+                }
+
+                zoomedCorner?.let { (label, path) ->
+                    AlertDialog(
+                        onDismissRequest = { zoomedCorner = null },
+                        title = { Text("$label Corner Macro") },
+                        text = {
+                            AsyncImage(
+                                model = path,
+                                contentDescription = label,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(340.dp)
+                                    .clip(RoundedCornerShape(10.dp)),
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(onClick = { zoomedCorner = null }) {
+                                Text("Close")
+                            }
+                        },
+                    )
                 }
 
                 Text("Corners Score: ${"%.1f".format(defects.cornersScore)}")

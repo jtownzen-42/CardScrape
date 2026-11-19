@@ -26,6 +26,7 @@ import com.cardscrape.app.data.model.VaultCardRecord
 import com.cardscrape.app.vision.CardGeometryProcessor
 import com.cardscrape.app.vision.CardOcrScanner
 import com.cardscrape.app.vision.CenteringCalculator
+import com.cardscrape.app.vision.NormalizedGuideRect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -34,16 +35,80 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-enum class ScanSlot(val label: String) {
-    FRONT("Front"),
-    BACK("Back"),
-    RAKING("Raking Light"),
+enum class ScanSlot(
+    val shortLabel: String,
+    val promptTitle: String,
+    val promptHint: String,
+    val isCorner: Boolean,
+    val isRequired: Boolean,
+    val recommendedZoom: Float,
+) {
+    FRONT(
+        shortLabel = "Front",
+        promptTitle = "1/6 • Full Front",
+        promptHint = "Hold flat (~12-16 in) at 2x zoom until Level & Sharp turn green",
+        isCorner = false,
+        isRequired = true,
+        recommendedZoom = 2.0f,
+    ),
+    BACK(
+        shortLabel = "Back",
+        promptTitle = "2/6 • Full Back",
+        promptHint = "Flip card over — captures card #, year, maker & back centering",
+        isCorner = false,
+        isRequired = true,
+        recommendedZoom = 2.0f,
+    ),
+    CORNER_TL(
+        shortLabel = "TL",
+        promptTitle = "3/6 • Top-Left Corner",
+        promptHint = "Align top-left card corner inside the ┏ bracket (3x macro zoom)",
+        isCorner = true,
+        isRequired = true,
+        recommendedZoom = 3.0f,
+    ),
+    CORNER_TR(
+        shortLabel = "TR",
+        promptTitle = "4/6 • Top-Right Corner",
+        promptHint = "Align top-right card corner inside the ┓ bracket",
+        isCorner = true,
+        isRequired = true,
+        recommendedZoom = 3.0f,
+    ),
+    CORNER_BL(
+        shortLabel = "BL",
+        promptTitle = "5/6 • Bottom-Left Corner",
+        promptHint = "Align bottom-left card corner inside the ┗ bracket",
+        isCorner = true,
+        isRequired = true,
+        recommendedZoom = 3.0f,
+    ),
+    CORNER_BR(
+        shortLabel = "BR",
+        promptTitle = "6/6 • Bottom-Right Corner",
+        promptHint = "Align bottom-right card corner inside the ┛ bracket",
+        isCorner = true,
+        isRequired = true,
+        recommendedZoom = 3.0f,
+    ),
+    RAKING(
+        shortLabel = "Surface",
+        promptTitle = "Bonus • 15° Surface Glare Check",
+        promptHint = "Optional: tilt phone ~15° to reveal refractor scratches & dimples",
+        isCorner = false,
+        isRequired = false,
+        recommendedZoom = 2.0f,
+    ),
 }
 
 data class CardScrapeUiState(
     val activeSlot: ScanSlot = ScanSlot.FRONT,
     val frontCapture: CaptureSlotResult? = null,
     val backCapture: CaptureSlotResult? = null,
+    val cornerTlCapture: CaptureSlotResult? = null,
+    val cornerTrCapture: CaptureSlotResult? = null,
+    val cornerBlCapture: CaptureSlotResult? = null,
+    val cornerBrCapture: CaptureSlotResult? = null,
     val rakingCapture: CaptureSlotResult? = null,
     val isBusy: Boolean = false,
     val statusMessage: String? = null,
@@ -71,7 +136,39 @@ data class CardScrapeUiState(
     val feeSettings: UserFeeSettings = UserFeeSettings(),
     val providerStatuses: List<ProviderStatus> = emptyList(),
     val backendConnectionStatus: String? = null,
-)
+) {
+    fun captureFor(slot: ScanSlot): CaptureSlotResult? = when (slot) {
+        ScanSlot.FRONT -> frontCapture
+        ScanSlot.BACK -> backCapture
+        ScanSlot.CORNER_TL -> cornerTlCapture
+        ScanSlot.CORNER_TR -> cornerTrCapture
+        ScanSlot.CORNER_BL -> cornerBlCapture
+        ScanSlot.CORNER_BR -> cornerBrCapture
+        ScanSlot.RAKING -> rakingCapture
+    }
+
+    val requiredCompletedCount: Int
+        get() = ScanSlot.entries.count { it.isRequired && captureFor(it) != null }
+
+    val allRequiredCaptured: Boolean
+        get() = requiredCompletedCount == ScanSlot.entries.count { it.isRequired }
+
+    /**
+     * Preferred 4 corner images in [TL, TR, BL, BR] order: uses dedicated macro shots
+     * whenever captured, falling back to full-card corner slices if missing.
+     */
+    val bestCornerPathsInDisplayOrder: List<String?>
+        get() {
+            val autoCrops = frontCapture?.cornerCropPaths ?: emptyList()
+            // autoCrops order from sliceCornerCrops is [tl, tr, br, bl]
+            return listOf(
+                cornerTlCapture?.imagePath ?: autoCrops.getOrNull(0),
+                cornerTrCapture?.imagePath ?: autoCrops.getOrNull(1),
+                cornerBlCapture?.imagePath ?: autoCrops.getOrNull(3),
+                cornerBrCapture?.imagePath ?: autoCrops.getOrNull(2),
+            )
+        }
+}
 
 class CardScrapeViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -101,6 +198,10 @@ class CardScrapeViewModel(application: Application) : AndroidViewModel(applicati
                 activeSlot = ScanSlot.FRONT,
                 frontCapture = null,
                 backCapture = null,
+                cornerTlCapture = null,
+                cornerTrCapture = null,
+                cornerBlCapture = null,
+                cornerBrCapture = null,
                 rakingCapture = null,
                 editingVaultId = 0L,
                 identity = CardIdentity(),
@@ -119,22 +220,56 @@ class CardScrapeViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun processBitmapForActiveSlot(bitmap: Bitmap) {
+    fun processBitmapForActiveSlot(
+        bitmap: Bitmap,
+        guideRect: NormalizedGuideRect? = null,
+    ) {
         val slot = _uiState.value.activeSlot
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, statusMessage = "Warping card & running ML Kit OCR...") }
-            val processed = withContext(Dispatchers.Default) {
-                CardGeometryProcessor.processCardBitmap(
-                    getApplication(),
-                    CardGeometryProcessor.scaleDownIfNeeded(bitmap),
-                    slot.name.lowercase(),
+            _uiState.update {
+                it.copy(
+                    isBusy = true,
+                    statusMessage = if (slot.isCorner) {
+                        "Saving high-res ${slot.shortLabel} corner macro..."
+                    } else {
+                        "Flattening ${slot.shortLabel} & running ML Kit OCR..."
+                    },
                 )
             }
-            val ocr = CardOcrScanner.scanBitmap(processed.flattenedBitmap)
+
+            val processed = withContext(Dispatchers.Default) {
+                if (slot.isCorner) {
+                    CardGeometryProcessor.processCornerMacroBitmap(
+                        getApplication(),
+                        bitmap,
+                        slot.name.lowercase(),
+                        guideRect = guideRect,
+                    )
+                } else {
+                    CardGeometryProcessor.processCardBitmap(
+                        getApplication(),
+                        CardGeometryProcessor.scaleDownIfNeeded(bitmap),
+                        slot.name.lowercase(),
+                        guideRect = guideRect,
+                    )
+                }
+            }
+
+            val ocrText: String
+            val certNum: String?
+            if (slot == ScanSlot.FRONT || slot == ScanSlot.BACK) {
+                val ocr = CardOcrScanner.scanBitmap(processed.flattenedBitmap)
+                ocrText = ocr.fullText
+                certNum = ocr.detectedCertNumber
+            } else {
+                ocrText = ""
+                certNum = null
+            }
+
             val result = CaptureSlotResult(
                 imagePath = processed.savedFilePath,
-                ocrText = ocr.fullText,
-                detectedCert = ocr.detectedCertNumber,
+                ocrText = ocrText,
+                detectedCert = certNum,
                 sharpnessScore = processed.sharpnessScore,
                 glareRatio = processed.glareRatio,
                 perspectiveWarped = processed.perspectiveWarped,
@@ -144,14 +279,13 @@ class CardScrapeViewModel(application: Application) : AndroidViewModel(applicati
             )
 
             _uiState.update { state ->
-                val updated = when (slot) {
+                val withSlot = when (slot) {
                     ScanSlot.FRONT -> state.copy(
                         frontCapture = result,
                         centering = state.centering.copy(
                             frontLeftPct = result.estimatedLeftPct,
                             frontTopPct = result.estimatedTopPct,
                         ),
-                        activeSlot = if (state.backCapture == null) ScanSlot.BACK else slot,
                     )
                     ScanSlot.BACK -> state.copy(
                         backCapture = result,
@@ -161,16 +295,33 @@ class CardScrapeViewModel(application: Application) : AndroidViewModel(applicati
                             hasBackMeasurement = true,
                         ),
                     )
+                    ScanSlot.CORNER_TL -> state.copy(cornerTlCapture = result)
+                    ScanSlot.CORNER_TR -> state.copy(cornerTrCapture = result)
+                    ScanSlot.CORNER_BL -> state.copy(cornerBlCapture = result)
+                    ScanSlot.CORNER_BR -> state.copy(cornerBrCapture = result)
                     ScanSlot.RAKING -> state.copy(
                         rakingCapture = result,
                         defects = state.defects.copy(hasRakingLight = true),
                     )
                 }
-                val newGrade = CenteringCalculator.estimateGradeOffline(updated.centering, updated.defects)
-                updated.copy(
+
+                // Auto-advance to the next uncaptured required shot
+                val nextSlot = ScanSlot.entries.firstOrNull { s ->
+                    s.isRequired && withSlot.captureFor(s) == null
+                } ?: slot
+
+                val newGrade = CenteringCalculator.estimateGradeOffline(withSlot.centering, withSlot.defects)
+                val glareWarn = if (result.glareRatio > 0.08) " • Glare high, try lower EV" else ""
+                val msg = if (slot.isCorner) {
+                    "${slot.shortLabel} corner saved (sharpness ${"%.0f".format(result.sharpnessScore)}$glareWarn)"
+                } else {
+                    "${slot.shortLabel} saved (sharpness ${"%.0f".format(result.sharpnessScore)}, est L/R ${CenteringCalculator.formatSplit(result.estimatedLeftPct)}$glareWarn)"
+                }
+                withSlot.copy(
+                    activeSlot = nextSlot,
                     isBusy = false,
                     gradeEstimate = newGrade,
-                    statusMessage = "${slot.label} captured (sharpness ${"%.0f".format(result.sharpnessScore)}, est L/R ${CenteringCalculator.formatSplit(result.estimatedLeftPct)})",
+                    statusMessage = msg,
                 )
             }
         }
@@ -185,7 +336,7 @@ class CardScrapeViewModel(application: Application) : AndroidViewModel(applicati
                 _uiState.update { it.copy(statusMessage = "Could not load selected image.") }
                 return@launch
             }
-            processBitmapForActiveSlot(bitmap)
+            processBitmapForActiveSlot(bitmap, guideRect = null)
         }
     }
 
@@ -200,7 +351,7 @@ class CardScrapeViewModel(application: Application) : AndroidViewModel(applicati
         val baseUrl = state.feeSettings.backendUrl
 
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, statusMessage = "Identifying card & estimating grade...") }
+            _uiState.update { it.copy(isBusy = true, statusMessage = "Identifying card & inspecting 4 corners...") }
 
             val idResult = apiClient.identify(
                 baseUrl = baseUrl,
@@ -221,12 +372,27 @@ class CardScrapeViewModel(application: Application) : AndroidViewModel(applicati
 
             val centering = state.centering.copy(hasBackMeasurement = back != null)
             val defects = state.defects.copy(hasRakingLight = state.rakingCapture != null)
+            val cornerPaths = state.bestCornerPathsInDisplayOrder.filterNotNull()
 
-            val gradeResult = apiClient.estimateGrade(
-                baseUrl,
-                GradeEstimateRequest(centering, defects),
+            // Send front, back, AND dedicated 4 corner macro photos to backend inspection
+            val gradeResult = apiClient.inspectImages(
+                baseUrl = baseUrl,
+                frontLeftPct = centering.frontLeftPct,
+                frontTopPct = centering.frontTopPct,
+                backLeftPct = centering.backLeftPct,
+                backTopPct = centering.backTopPct,
+                hasBackMeasurement = centering.hasBackMeasurement,
+                hasRakingLight = defects.hasRakingLight,
+                frontImagePath = front?.imagePath,
+                backImagePath = back?.imagePath,
+                cornerCropPaths = cornerPaths,
             ).getOrElse {
-                CenteringCalculator.estimateGradeOffline(centering, defects)
+                apiClient.estimateGrade(
+                    baseUrl,
+                    GradeEstimateRequest(centering, defects),
+                ).getOrElse {
+                    CenteringCalculator.estimateGradeOffline(centering, defects)
+                }
             }
 
             _uiState.update {
@@ -236,7 +402,11 @@ class CardScrapeViewModel(application: Application) : AndroidViewModel(applicati
                     identity = identity,
                     identifyWarnings = warnings,
                     centering = centering,
-                    defects = defects,
+                    defects = defects.copy(
+                        cornersScore = gradeResult.cornersScore,
+                        edgesScore = gradeResult.edgesScore,
+                        surfaceScore = gradeResult.surfaceScore,
+                    ),
                     gradeEstimate = gradeResult,
                     statusMessage = null,
                 )
@@ -315,8 +485,9 @@ class CardScrapeViewModel(application: Application) : AndroidViewModel(applicati
     fun runAiCornerInspection() {
         val state = _uiState.value
         val baseUrl = state.feeSettings.backendUrl
+        val cornerPaths = state.bestCornerPathsInDisplayOrder.filterNotNull()
         viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, statusMessage = "Inspecting corners & surface via backend...") }
+            _uiState.update { it.copy(isBusy = true, statusMessage = "Inspecting 4 corner macros & surface via backend...") }
             val result = apiClient.inspectImages(
                 baseUrl = baseUrl,
                 frontLeftPct = state.centering.frontLeftPct,
@@ -327,7 +498,7 @@ class CardScrapeViewModel(application: Application) : AndroidViewModel(applicati
                 hasRakingLight = state.defects.hasRakingLight,
                 frontImagePath = state.frontCapture?.imagePath,
                 backImagePath = state.backCapture?.imagePath,
-                cornerCropPaths = state.frontCapture?.cornerCropPaths ?: emptyList(),
+                cornerCropPaths = cornerPaths,
             )
             result.fold(
                 onSuccess = { resp ->
@@ -433,6 +604,7 @@ class CardScrapeViewModel(application: Application) : AndroidViewModel(applicati
             frontImagePath = state.frontCapture?.imagePath,
             backImagePath = state.backCapture?.imagePath,
             rakingImagePath = state.rakingCapture?.imagePath,
+            cornerImagePaths = state.bestCornerPathsInDisplayOrder.filterNotNull(),
             centering = state.centering,
             defects = state.defects,
             projectedPsaGrade = state.gradeEstimate.projectedPsaGrade,
@@ -466,6 +638,10 @@ class CardScrapeViewModel(application: Application) : AndroidViewModel(applicati
                 identity = record.identity,
                 frontCapture = record.frontImagePath?.let { p -> CaptureSlotResult(p, record.identity.rawOcrText) },
                 backCapture = record.backImagePath?.let { p -> CaptureSlotResult(p, "") },
+                cornerTlCapture = record.cornerImagePaths.getOrNull(0)?.let { p -> CaptureSlotResult(p, "") },
+                cornerTrCapture = record.cornerImagePaths.getOrNull(1)?.let { p -> CaptureSlotResult(p, "") },
+                cornerBlCapture = record.cornerImagePaths.getOrNull(2)?.let { p -> CaptureSlotResult(p, "") },
+                cornerBrCapture = record.cornerImagePaths.getOrNull(3)?.let { p -> CaptureSlotResult(p, "") },
                 rakingCapture = record.rakingImagePath?.let { p -> CaptureSlotResult(p, "") },
                 centering = record.centering,
                 defects = record.defects,
