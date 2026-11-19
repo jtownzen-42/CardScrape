@@ -53,6 +53,7 @@ import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -61,6 +62,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -111,6 +113,7 @@ import kotlin.math.sqrt
 fun ScanScreen(
     uiState: CardScrapeUiState,
     onSelectSlot: (ScanSlot) -> Unit,
+    onSelectZoomRatio: (Float) -> Unit,
     onBitmapCaptured: (Bitmap, NormalizedGuideRect?) -> Unit,
     onUriPicked: (android.net.Uri) -> Unit,
     onAnalyzeClick: () -> Unit,
@@ -172,8 +175,8 @@ fun ScanScreen(
 
     var minZoom by remember { mutableFloatStateOf(1.0f) }
     var maxZoom by remember { mutableFloatStateOf(5.0f) }
-    var currentZoom by remember { mutableFloatStateOf(uiState.activeSlot.recommendedZoom) }
     var torchEnabled by remember { mutableStateOf(false) }
+    var showResetConfirm by remember { mutableStateOf(false) }
 
     var evMin by remember { mutableIntStateOf(-4) }
     var evMax by remember { mutableIntStateOf(4) }
@@ -191,16 +194,15 @@ fun ScanScreen(
         }
     }
 
-    // Automatically tune optical zoom when switching between Full Card (2x) and Corner Macro (3x)
-    LaunchedEffect(uiState.activeSlot, cameraRef) {
+    // Read lens capabilities once on bind and keep the user's selected zoom locked across ALL shots
+    LaunchedEffect(cameraRef, uiState.selectedZoomRatio) {
         val cam = cameraRef ?: return@LaunchedEffect
         val zState = cam.cameraInfo.zoomState.value
         val minZ = zState?.minZoomRatio ?: 1.0f
         val maxZ = zState?.maxZoomRatio ?: 5.0f
         minZoom = minZ
         maxZoom = maxZ
-        val target = uiState.activeSlot.recommendedZoom.coerceIn(minZ, maxZ)
-        currentZoom = target
+        val target = uiState.selectedZoomRatio.coerceIn(minZ, maxZ)
         cam.cameraControl.setZoomRatio(target)
 
         val expState = cam.cameraInfo.exposureState
@@ -245,14 +247,57 @@ fun ScanScreen(
                 )
             }
             Spacer(Modifier.width(6.dp))
-            Text(
-                text = "${uiState.requiredCompletedCount}/6",
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Bold,
-                color = if (uiState.allRequiredCaptured) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary,
-                modifier = Modifier
-                    .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp))
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = "${uiState.requiredCompletedCount}/6",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = if (uiState.allRequiredCaptured) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary,
+                    modifier = Modifier
+                        .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                )
+                val capturedAny = ScanSlot.entries.any { uiState.captureFor(it) != null }
+                if (capturedAny) {
+                    IconButton(
+                        onClick = { showResetConfirm = true },
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Reset Scan",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        if (showResetConfirm) {
+            val totalCaptured = ScanSlot.entries.count { uiState.captureFor(it) != null }
+            AlertDialog(
+                onDismissRequest = { showResetConfirm = false },
+                title = { Text("Reset Current Scan?") },
+                text = { Text("This will clear all $totalCaptured captured photo(s) and start fresh.") },
+                dismissButton = {
+                    TextButton(onClick = { showResetConfirm = false }) {
+                        Text("Cancel")
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            showResetConfirm = false
+                            onResetClick()
+                        }
+                    ) {
+                        Text("Clear All")
+                    }
+                },
             )
         }
 
@@ -373,7 +418,7 @@ fun ScanScreen(
                         if (maxZoom >= 5.0f) add(5.0f to "5×")
                     }
                     presets.forEach { (ratio, label) ->
-                        val selected = abs(currentZoom - ratio) < 0.25f
+                        val selected = abs(uiState.selectedZoomRatio - ratio) < 0.25f
                         Text(
                             text = label,
                             fontSize = 11.sp,
@@ -384,7 +429,7 @@ fun ScanScreen(
                                 .background(if (selected) Color(0xFF4ADE80) else Color.Transparent)
                                 .clickable {
                                     val clamped = ratio.coerceIn(minZoom, maxZoom)
-                                    currentZoom = clamped
+                                    onSelectZoomRatio(clamped)
                                     cameraRef?.cameraControl?.setZoomRatio(clamped)
                                 }
                                 .padding(horizontal = 8.dp, vertical = 4.dp),
@@ -539,28 +584,18 @@ fun ScanScreen(
             }
         }
 
-        // Clear + Analyze Row (requires Front + Back + all 4 Corners)
-        Row(
+        // Full-width Analyze Button (Reset moved safely to top-right header with confirmation)
+        Button(
+            enabled = uiState.allRequiredCaptured && !uiState.isBusy,
+            onClick = onAnalyzeClick,
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            OutlinedButton(onClick = onResetClick, modifier = Modifier.weight(0.55f)) {
-                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Reset", fontSize = 12.sp)
+            val label = if (uiState.allRequiredCaptured) {
+                "Analyze Card & 4 Corners (6/6 ✓)"
+            } else {
+                "Need ${6 - uiState.requiredCompletedCount} more shot(s) (${uiState.requiredCompletedCount}/6)"
             }
-            Button(
-                enabled = uiState.allRequiredCaptured && !uiState.isBusy,
-                onClick = onAnalyzeClick,
-                modifier = Modifier.weight(1.45f),
-            ) {
-                val label = if (uiState.allRequiredCaptured) {
-                    "Analyze Card & 4 Corners (6/6 ✓)"
-                } else {
-                    "Need ${6 - uiState.requiredCompletedCount} more shot(s) (${uiState.requiredCompletedCount}/6)"
-                }
-                Text(label, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-            }
+            Text(label, fontWeight = FontWeight.Bold, fontSize = 13.sp)
         }
     }
 }

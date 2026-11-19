@@ -62,7 +62,7 @@ enum class ScanSlot(
     CORNER_TL(
         shortLabel = "TL",
         promptTitle = "3/6 • Top-Left Corner",
-        promptHint = "Align top-left card corner inside the ┏ bracket (3x macro zoom)",
+        promptHint = "Align top-left card corner inside the ┏ bracket",
         isCorner = true,
         isRequired = true,
         recommendedZoom = 3.0f,
@@ -103,6 +103,7 @@ enum class ScanSlot(
 
 data class CardScrapeUiState(
     val activeSlot: ScanSlot = ScanSlot.FRONT,
+    val selectedZoomRatio: Float = 2.0f,
     val frontCapture: CaptureSlotResult? = null,
     val backCapture: CaptureSlotResult? = null,
     val cornerTlCapture: CaptureSlotResult? = null,
@@ -190,6 +191,10 @@ class CardScrapeViewModel(application: Application) : AndroidViewModel(applicati
 
     fun selectScanSlot(slot: ScanSlot) {
         _uiState.update { it.copy(activeSlot = slot) }
+    }
+
+    fun setSelectedZoomRatio(ratio: Float) {
+        _uiState.update { it.copy(selectedZoomRatio = ratio) }
     }
 
     fun clearCurrentScan() {
