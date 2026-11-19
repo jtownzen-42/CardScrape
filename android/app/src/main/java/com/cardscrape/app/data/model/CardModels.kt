@@ -220,6 +220,42 @@ data class UserFeeSettings(
     val batchSize: Int = 1,
     val sellingFeePct: Double = 0.1325,
     val personalCollectionHold: Boolean = false,
+    val testerId: String = "jason",
+    val betaTesterMode: Boolean = true,
+    val uploadBetaPhotos: Boolean = false,
+    val betaAdminPin: String = "",
+)
+
+@Serializable
+data class BetaFeedbackRequest(
+    @SerialName("scan_id") val scanId: String,
+    @SerialName("created_at") val createdAt: String = "",
+    @SerialName("tester_id") val testerId: String = "jason",
+    @SerialName("device_model") val deviceModel: String = "",
+    @SerialName("android_version") val androidVersion: String = "",
+    @SerialName("app_version") val appVersion: String = "0.1.0",
+    @SerialName("predicted_identity") val predictedIdentity: CardIdentity = CardIdentity(),
+    @SerialName("final_identity") val finalIdentity: CardIdentity = CardIdentity(),
+    @SerialName("predicted_grade") val predictedGrade: Int = 9,
+    @SerialName("predicted_subgrades") val predictedSubgrades: Map<String, Double> = emptyMap(),
+    @SerialName("known_slab_grader") val knownSlabGrader: String? = null,
+    @SerialName("known_slab_grade") val knownSlabGrade: String? = null,
+    @SerialName("known_subgrades") val knownSubgrades: Map<String, Double> = emptyMap(),
+    @SerialName("crop_status") val cropStatus: String = "CLEAN",
+    @SerialName("defect_tags") val defectTags: List<String> = emptyList(),
+    @SerialName("camera_meta") val cameraMeta: Map<String, String> = emptyMap(),
+    @SerialName("manual_comps") val manualComps: Map<String, Double> = emptyMap(),
+    @SerialName("predicted_verdict") val predictedVerdict: String = "INSUFFICIENT_COMPS",
+    @SerialName("verdict_agreement") val verdictAgreement: String = "AGREE",
+    val notes: String = "",
+)
+
+@Serializable
+data class BetaFeedbackResponse(
+    val status: String = "recorded",
+    @SerialName("scan_id") val scanId: String = "",
+    @SerialName("identity_diff_fields") val identityDiffFields: List<String> = emptyList(),
+    @SerialName("total_samples") val totalSamples: Int = 0,
 )
 
 data class CaptureSlotResult(

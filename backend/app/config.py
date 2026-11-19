@@ -47,6 +47,8 @@ class Settings(BaseSettings):
     psa_api_token: str = ""
     local_vlm_base_url: str = ""
     local_vlm_model: str = "qwen3-vl:4b"
+    # Host-only guard for POST /api/v1/providers/tokens (never in ALLOWED_TOKEN_FIELDS).
+    beta_admin_pin: str = ""
 
 
 def _read_byok_overrides(store_path: Path | None = None) -> dict[str, str]:

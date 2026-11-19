@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.cardscrape.app.data.api.CardScrapeApiClient
 import com.cardscrape.app.data.local.SettingsStore
 import com.cardscrape.app.data.local.VaultRepository
+import com.cardscrape.app.data.model.BetaFeedbackRequest
 import com.cardscrape.app.data.model.CaptureSlotResult
 import com.cardscrape.app.data.model.CardIdentity
 import com.cardscrape.app.data.model.CenteringInput
@@ -138,6 +139,14 @@ data class CardScrapeUiState(
     val feeSettings: UserFeeSettings = UserFeeSettings(),
     val providerStatuses: List<ProviderStatus> = emptyList(),
     val backendConnectionStatus: String? = null,
+
+    // Beta tester feedback state
+    val initialPredictedIdentity: CardIdentity = CardIdentity(),
+    val betaCropStatus: String = "CLEAN",
+    val betaKnownSlabGrade: String = "RAW",
+    val betaDefectTags: Set<String> = emptySet(),
+    val betaVerdictAgreement: String = "AGREE",
+    val queuedBetaCount: Int = 0,
 ) {
     fun captureFor(slot: ScanSlot): CaptureSlotResult? = when (slot) {
         ScanSlot.FRONT -> frontCapture
@@ -182,6 +191,7 @@ class CardScrapeViewModel(application: Application) : AndroidViewModel(applicati
         CardScrapeUiState(
             feeSettings = settingsStore.load(),
             vaultCards = vaultRepo.getAllCards(),
+            queuedBetaCount = vaultRepo.getQueuedBetaCount(),
         )
     )
     val uiState: StateFlow<CardScrapeUiState> = _uiState.asStateFlow()
@@ -211,6 +221,11 @@ class CardScrapeViewModel(application: Application) : AndroidViewModel(applicati
                 rakingCapture = null,
                 editingVaultId = 0L,
                 identity = CardIdentity(),
+                initialPredictedIdentity = CardIdentity(),
+                betaCropStatus = "CLEAN",
+                betaKnownSlabGrade = "RAW",
+                betaDefectTags = emptySet(),
+                betaVerdictAgreement = "AGREE",
                 identifyWarnings = emptyList(),
                 centering = CenteringInput(),
                 defects = DefectInputs(),
@@ -406,6 +421,11 @@ class CardScrapeViewModel(application: Application) : AndroidViewModel(applicati
                     isBusy = false,
                     editingVaultId = 0L,
                     identity = identity,
+                    initialPredictedIdentity = identity,
+                    betaCropStatus = "CLEAN",
+                    betaKnownSlabGrade = "RAW",
+                    betaDefectTags = emptySet(),
+                    betaVerdictAgreement = "AGREE",
                     identifyWarnings = warnings,
                     centering = centering,
                     defects = defects.copy(
@@ -706,6 +726,11 @@ class CardScrapeViewModel(application: Application) : AndroidViewModel(applicati
             it.copy(
                 editingVaultId = record.id,
                 identity = record.identity,
+                initialPredictedIdentity = record.identity,
+                betaCropStatus = "CLEAN",
+                betaKnownSlabGrade = "RAW",
+                betaDefectTags = emptySet(),
+                betaVerdictAgreement = "AGREE",
                 frontCapture = record.frontImagePath?.let { p -> CaptureSlotResult(p, record.identity.rawOcrText) },
                 backCapture = record.backImagePath?.let { p -> CaptureSlotResult(p, "") },
                 cornerTlCapture = record.cornerImagePaths.getOrNull(0)?.let { p -> CaptureSlotResult(p, "") },
@@ -772,9 +797,10 @@ class CardScrapeViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun saveByokTokens(request: TokenUpdateRequest) {
-        val url = _uiState.value.feeSettings.backendUrl
+        val settings = _uiState.value.feeSettings
+        val url = settings.backendUrl
         viewModelScope.launch {
-            val res = apiClient.updateTokens(url, request)
+            val res = apiClient.updateTokens(url, request, adminPin = settings.betaAdminPin)
             res.fold(
                 onSuccess = { list ->
                     _uiState.update {
@@ -790,6 +816,190 @@ class CardScrapeViewModel(application: Application) : AndroidViewModel(applicati
                     }
                 },
             )
+        }
+    }
+
+    fun setBetaCropStatus(status: String) {
+        _uiState.update { it.copy(betaCropStatus = status) }
+    }
+
+    fun setBetaKnownSlabGrade(grade: String) {
+        _uiState.update { it.copy(betaKnownSlabGrade = grade) }
+    }
+
+    fun toggleBetaDefectTag(tag: String) {
+        _uiState.update { state ->
+            val updated = state.betaDefectTags.toMutableSet()
+            if (!updated.add(tag)) {
+                updated.remove(tag)
+            }
+            state.copy(betaDefectTags = updated)
+        }
+    }
+
+    fun setBetaVerdictAgreement(agreement: String) {
+        _uiState.update { it.copy(betaVerdictAgreement = agreement) }
+    }
+
+    fun saveToVaultAndSendBetaSample() {
+        saveCurrentToVault()
+        val state = _uiState.value
+        val feeSettings = state.feeSettings
+        val knownGradeRaw = state.betaKnownSlabGrade.trim()
+        val isGradedSlab = knownGradeRaw.isNotBlank() && !knownGradeRaw.equals("RAW", ignoreCase = true)
+        val parsedGrader = if (!isGradedSlab) {
+            null
+        } else {
+            val upper = knownGradeRaw.uppercase()
+            when {
+                upper.startsWith("PSA") -> "PSA"
+                upper.startsWith("SGC") -> "SGC"
+                upper.startsWith("BGS") -> "BGS"
+                upper.startsWith("TAG") -> "TAG"
+                else -> upper.substringBefore(" ").ifBlank { null }
+            }
+        }
+
+        val cameraMeta = buildMap<String, String> {
+            put("zoom_ratio", "%.2f".format(state.selectedZoomRatio))
+            state.frontCapture?.let { f ->
+                put("front_sharpness", "%.1f".format(f.sharpnessScore))
+                put("front_glare", "%.3f".format(f.glareRatio))
+                put("front_perspective_warped", f.perspectiveWarped.toString())
+            }
+            state.backCapture?.let { b ->
+                put("back_sharpness", "%.1f".format(b.sharpnessScore))
+                put("back_glare", "%.3f".format(b.glareRatio))
+                put("back_perspective_warped", b.perspectiveWarped.toString())
+            }
+        }
+
+        val manualComps = buildMap<String, Double> {
+            state.manualRawPrice.toDoubleOrNull()?.let { put("raw", it) }
+            state.manualPsa9Price.toDoubleOrNull()?.let { put("psa9", it) }
+            state.manualPsa10Price.toDoubleOrNull()?.let { put("psa10", it) }
+        }
+
+        val req = BetaFeedbackRequest(
+            scanId = "scan_${System.currentTimeMillis()}",
+            testerId = feeSettings.testerId.trim().ifBlank { "jason" },
+            deviceModel = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}".trim(),
+            androidVersion = android.os.Build.VERSION.RELEASE ?: "",
+            predictedIdentity = state.initialPredictedIdentity,
+            finalIdentity = state.identity,
+            predictedGrade = state.gradeEstimate.projectedPsaGrade,
+            predictedSubgrades = mapOf(
+                "centering" to state.gradeEstimate.centeringScore,
+                "corners" to state.gradeEstimate.cornersScore,
+                "edges" to state.gradeEstimate.edgesScore,
+                "surface" to state.gradeEstimate.surfaceScore,
+            ),
+            knownSlabGrader = parsedGrader,
+            knownSlabGrade = if (isGradedSlab) knownGradeRaw else null,
+            cropStatus = state.betaCropStatus,
+            defectTags = state.betaDefectTags.toList(),
+            cameraMeta = cameraMeta,
+            manualComps = manualComps,
+            predictedVerdict = state.roiResponse?.verdict ?: "INSUFFICIENT_COMPS",
+            verdictAgreement = state.betaVerdictAgreement,
+            notes = state.cardNotes,
+        )
+
+        val baseUrl = feeSettings.backendUrl
+        val cornerPaths = state.bestCornerPathsInDisplayOrder.filterNotNull()
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBusy = true, statusMessage = "Sending beta telemetry sample...") }
+            val result = if (feeSettings.uploadBetaPhotos) {
+                apiClient.submitBetaFeedbackWithPhotos(
+                    baseUrl = baseUrl,
+                    payload = req,
+                    frontImagePath = state.frontCapture?.imagePath,
+                    backImagePath = state.backCapture?.imagePath,
+                    cornerCropPaths = cornerPaths,
+                )
+            } else {
+                apiClient.submitBetaFeedback(baseUrl = baseUrl, payload = req)
+            }
+
+            result.fold(
+                onSuccess = { resp ->
+                    flushQueuedBetaSamplesInternal(baseUrl)
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            queuedBetaCount = vaultRepo.getQueuedBetaCount(),
+                            statusMessage = "Saved to Vault & Beta Sample #${resp.totalSamples} sent (${resp.identityDiffFields.size} ID diffs logged)",
+                        )
+                    }
+                },
+                onFailure = {
+                    vaultRepo.enqueueBetaFeedback(req)
+                    val pending = vaultRepo.getQueuedBetaCount()
+                    _uiState.update {
+                        it.copy(
+                            isBusy = false,
+                            queuedBetaCount = pending,
+                            statusMessage = "Saved to Vault • Offline: Beta sample queued ($pending pending)",
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    private suspend fun flushQueuedBetaSamplesInternal(baseUrl: String): Pair<Int, Int> {
+        val queued = vaultRepo.getQueuedBetaFeedback()
+        var sent = 0
+        var failed = 0
+        for ((rowId, payload) in queued) {
+            val res = apiClient.submitBetaFeedback(baseUrl = baseUrl, payload = payload)
+            if (res.isSuccess) {
+                vaultRepo.deleteQueuedBetaFeedback(rowId)
+                sent++
+            } else {
+                failed++
+                break
+            }
+        }
+        return sent to failed
+    }
+
+    fun syncQueuedBetaSamples() {
+        val baseUrl = _uiState.value.feeSettings.backendUrl
+        viewModelScope.launch {
+            val beforeCount = vaultRepo.getQueuedBetaCount()
+            if (beforeCount == 0) {
+                _uiState.update {
+                    it.copy(
+                        queuedBetaCount = 0,
+                        backendConnectionStatus = "No queued beta samples to sync",
+                        statusMessage = "No queued beta samples to sync",
+                    )
+                }
+                return@launch
+            }
+            _uiState.update {
+                it.copy(
+                    isBusy = true,
+                    backendConnectionStatus = "Syncing $beforeCount queued beta sample(s)...",
+                )
+            }
+            val (sent, failed) = flushQueuedBetaSamplesInternal(baseUrl)
+            val remaining = vaultRepo.getQueuedBetaCount()
+            val msg = if (failed == 0) {
+                "Synced $sent queued beta sample(s)"
+            } else {
+                "Synced $sent beta sample(s); $remaining still queued (backend unreachable)"
+            }
+            _uiState.update {
+                it.copy(
+                    isBusy = false,
+                    queuedBetaCount = remaining,
+                    backendConnectionStatus = msg,
+                    statusMessage = msg,
+                )
+            }
         }
     }
 }

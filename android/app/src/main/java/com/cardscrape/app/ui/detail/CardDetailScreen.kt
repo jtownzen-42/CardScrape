@@ -91,6 +91,11 @@ fun CardDetailScreen(
     onUpdateNotes: (String) -> Unit,
     onSaveToVault: () -> Unit,
     onLinkTcdbUrl: ((String) -> Boolean)? = null,
+    onSetBetaCropStatus: (String) -> Unit = {},
+    onSetBetaKnownSlabGrade: (String) -> Unit = {},
+    onToggleBetaDefectTag: (String) -> Unit = {},
+    onSetBetaVerdictAgreement: (String) -> Unit = {},
+    onSaveToVaultAndSendBeta: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val identity = uiState.identity
@@ -992,6 +997,128 @@ fun CardDetailScreen(
                             }
                         },
                     )
+                }
+            }
+        }
+
+        if (uiState.feeSettings.betaTesterMode) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f)),
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        "5-Second Beta Tester Feedback",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                        "Tester: ${uiState.feeSettings.testerId.ifBlank { "jason" }} • Logs ID diffs, crop quality, slab ground truth & EV check.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    Text("Crop Quality", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        listOf(
+                            "CLEAN" to "Crop Clean",
+                            "CUT_OFF" to "Cut Off",
+                            "EXTRA_MAT" to "Extra Mat",
+                        ).forEach { (code, label) ->
+                            FilterChip(
+                                selected = uiState.betaCropStatus == code,
+                                onClick = { onSetBetaCropStatus(code) },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+
+                    Text("Actual Slab Grade (If Graded)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        listOf(
+                            "RAW" to "Raw (Ungraded)",
+                            "PSA 10" to "PSA 10",
+                            "PSA 9" to "PSA 9",
+                            "PSA 8" to "PSA 8",
+                            "PSA <=7" to "PSA <=7",
+                            "SGC 10" to "SGC 10",
+                            "BGS 9.5" to "BGS 9.5",
+                            "TAG 10" to "TAG 10",
+                        ).forEach { (code, label) ->
+                            FilterChip(
+                                selected = uiState.betaKnownSlabGrade == code,
+                                onClick = { onSetBetaKnownSlabGrade(code) },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+
+                    Text("Visible Defect Tags", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        listOf(
+                            "CLEAN_CORNERS" to "Clean Corners",
+                            "WHITENING" to "Whitening",
+                            "SOFT_DINGED" to "Soft/Dinged",
+                            "EDGE_CHIP" to "Edge Chip",
+                            "PRINT_LINE_SCRATCH" to "Print Line/Scratch",
+                            "OFF_CENTER" to "Off-Center",
+                        ).forEach { (code, label) ->
+                            FilterChip(
+                                selected = code in uiState.betaDefectTags,
+                                onClick = { onToggleBetaDefectTag(code) },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+
+                    Text("EV Verdict Check", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        listOf(
+                            "AGREE" to "Agree",
+                            "TOO_HIGH" to "Too High",
+                            "TOO_LOW" to "Too Low",
+                        ).forEach { (code, label) ->
+                            FilterChip(
+                                selected = uiState.betaVerdictAgreement == code,
+                                onClick = { onSetBetaVerdictAgreement(code) },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+
+                    if (uiState.queuedBetaCount > 0) {
+                        Text(
+                            "Offline queue: ${uiState.queuedBetaCount} beta sample(s) waiting to sync",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+
+                    Button(
+                        onClick = onSaveToVaultAndSendBeta,
+                        enabled = !uiState.isBusy,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Save to Vault & Send Beta Sample")
+                    }
                 }
             }
         }

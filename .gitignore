@@ -40,3 +40,6 @@ ml/datasets/
 # OS
 .DS_Store
 Thumbs.db
+
+# Beta tester telemetry (local JSONL + sample photos)
+backend/beta_data/

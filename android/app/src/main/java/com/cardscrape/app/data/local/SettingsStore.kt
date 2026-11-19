@@ -19,6 +19,10 @@ class SettingsStore(context: Context) {
             batchSize = prefs.getInt("batch_size", 1).coerceAtLeast(1),
             sellingFeePct = prefs.getFloat("selling_fee_pct", 0.1325f).toDouble(),
             personalCollectionHold = prefs.getBoolean("pc_hold", false),
+            testerId = (prefs.getString("tester_id", "jason") ?: "jason").ifBlank { "jason" },
+            betaTesterMode = prefs.getBoolean("beta_tester_mode", true),
+            uploadBetaPhotos = prefs.getBoolean("upload_beta_photos", false),
+            betaAdminPin = prefs.getString("beta_admin_pin", "") ?: "",
         )
     }
 
@@ -34,6 +38,10 @@ class SettingsStore(context: Context) {
             .putInt("batch_size", settings.batchSize.coerceAtLeast(1))
             .putFloat("selling_fee_pct", settings.sellingFeePct.toFloat())
             .putBoolean("pc_hold", settings.personalCollectionHold)
+            .putString("tester_id", settings.testerId.trim().ifBlank { "jason" })
+            .putBoolean("beta_tester_mode", settings.betaTesterMode)
+            .putBoolean("upload_beta_photos", settings.uploadBetaPhotos)
+            .putString("beta_admin_pin", settings.betaAdminPin.trim())
             .apply()
     }
 

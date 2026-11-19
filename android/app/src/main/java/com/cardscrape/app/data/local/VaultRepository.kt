@@ -4,6 +4,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import com.cardscrape.app.data.model.BetaFeedbackRequest
 import com.cardscrape.app.data.model.CardIdentity
 import com.cardscrape.app.data.model.CenteringInput
 import com.cardscrape.app.data.model.DefectInputs
@@ -12,7 +13,7 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 class VaultRepository(context: Context) :
-    SQLiteOpenHelper(context, "cardscrape_vault.db", null, 2) {
+    SQLiteOpenHelper(context, "cardscrape_vault.db", null, 3) {
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
@@ -41,6 +42,19 @@ class VaultRepository(context: Context) :
             )
             """.trimIndent()
         )
+        createBetaQueueTable(db)
+    }
+
+    private fun createBetaQueueTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS beta_feedback_queue (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at_ms INTEGER NOT NULL,
+                payload_json TEXT NOT NULL
+            )
+            """.trimIndent()
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -48,6 +62,44 @@ class VaultRepository(context: Context) :
             runCatching {
                 db.execSQL("ALTER TABLE vault_cards ADD COLUMN corner_paths_json TEXT NOT NULL DEFAULT '[]'")
             }
+        }
+        if (oldVersion < 3) {
+            createBetaQueueTable(db)
+        }
+    }
+
+    fun enqueueBetaFeedback(payload: BetaFeedbackRequest): Long {
+        val values = ContentValues().apply {
+            put("created_at_ms", System.currentTimeMillis())
+            put("payload_json", json.encodeToString(payload))
+        }
+        return writableDatabase.insert("beta_feedback_queue", null, values)
+    }
+
+    fun getQueuedBetaFeedback(): List<Pair<Long, BetaFeedbackRequest>> {
+        val rows = mutableListOf<Pair<Long, BetaFeedbackRequest>>()
+        readableDatabase.rawQuery(
+            "SELECT id, payload_json FROM beta_feedback_queue ORDER BY created_at_ms ASC",
+            null,
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val id = cursor.getLong(0)
+                val payload = runCatching {
+                    json.decodeFromString<BetaFeedbackRequest>(cursor.getString(1))
+                }.getOrNull()
+                if (payload != null) rows += id to payload
+            }
+        }
+        return rows
+    }
+
+    fun deleteQueuedBetaFeedback(id: Long) {
+        writableDatabase.delete("beta_feedback_queue", "id = ?", arrayOf(id.toString()))
+    }
+
+    fun getQueuedBetaCount(): Int {
+        readableDatabase.rawQuery("SELECT COUNT(*) FROM beta_feedback_queue", null).use { cursor ->
+            return if (cursor.moveToFirst()) cursor.getInt(0) else 0
         }
     }
 

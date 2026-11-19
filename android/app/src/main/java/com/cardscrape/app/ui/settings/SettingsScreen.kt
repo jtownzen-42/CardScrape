@@ -40,9 +40,14 @@ fun SettingsScreen(
     onSaveFeeSettings: (UserFeeSettings) -> Unit,
     onTestConnection: () -> Unit,
     onSaveByokTokens: (TokenUpdateRequest) -> Unit,
+    onSyncQueuedBeta: () -> Unit = {},
 ) {
     val cur = uiState.feeSettings
     var backendUrl by remember(cur.backendUrl) { mutableStateOf(cur.backendUrl) }
+    var testerId by remember(cur.testerId) { mutableStateOf(cur.testerId) }
+    var betaTesterMode by remember(cur.betaTesterMode) { mutableStateOf(cur.betaTesterMode) }
+    var uploadBetaPhotos by remember(cur.uploadBetaPhotos) { mutableStateOf(cur.uploadBetaPhotos) }
+    var betaAdminPin by remember(cur.betaAdminPin) { mutableStateOf(cur.betaAdminPin) }
     var psaFee by remember(cur.psaValueFee) { mutableStateOf(cur.psaValueFee.toString()) }
     var sgcFee by remember(cur.sgcStandardFee) { mutableStateOf(cur.sgcStandardFee.toString()) }
     var cgcFee by remember(cur.cgcEconomyFee) { mutableStateOf(cur.cgcEconomyFee.toString()) }
@@ -97,6 +102,73 @@ fun SettingsScreen(
                 }
                 uiState.backendConnectionStatus?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                }
+            }
+        }
+
+        // 1b. Beta Tester & Buddy Mode
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Beta Tester & Buddy Mode", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    "Tag scans with your Tester ID and send 5-second ground-truth feedback (offline-queued when away from Wi-Fi).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = testerId,
+                    onValueChange = { testerId = it },
+                    label = { Text("Tester ID") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Beta Tester Mode (5-Sec Feedback Card)", fontWeight = FontWeight.SemiBold)
+                        Text("Show quick ground-truth chips on Card Detail", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Switch(checked = betaTesterMode, onCheckedChange = { betaTesterMode = it })
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Include 6-Shot Photos in Beta Upload (Trains YOLO26)", fontWeight = FontWeight.SemiBold)
+                        Text("Uploads front, back & 4 corner macros with your feedback", style = MaterialTheme.typography.bodySmall)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Switch(checked = uploadBetaPhotos, onCheckedChange = { uploadBetaPhotos = it })
+                }
+                TokenField("Host Admin PIN (Optional — for pushing BYOK tokens)", betaAdminPin) {
+                    betaAdminPin = it
+                }
+                Button(
+                    onClick = {
+                        onSaveFeeSettings(
+                            cur.copy(
+                                testerId = testerId.trim().ifBlank { "jason" },
+                                betaTesterMode = betaTesterMode,
+                                uploadBetaPhotos = uploadBetaPhotos,
+                                betaAdminPin = betaAdminPin.trim(),
+                            )
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Save Beta Settings")
+                }
+                OutlinedButton(
+                    onClick = onSyncQueuedBeta,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text("Sync Queued Beta Samples (${uiState.queuedBetaCount})")
                 }
             }
         }

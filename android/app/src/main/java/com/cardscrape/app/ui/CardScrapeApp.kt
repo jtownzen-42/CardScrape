@@ -107,6 +107,7 @@ fun CardScrapeApp(viewModel: CardScrapeViewModel = viewModel()) {
                     onSaveFeeSettings = viewModel::updateFeeSettings,
                     onTestConnection = viewModel::testBackendConnection,
                     onSaveByokTokens = viewModel::saveByokTokens,
+                    onSyncQueuedBeta = viewModel::syncQueuedBetaSamples,
                 )
             }
             composable("detail") {
@@ -124,6 +125,11 @@ fun CardScrapeApp(viewModel: CardScrapeViewModel = viewModel()) {
                     onUpdateManualPrices = viewModel::updateManualPrices,
                     onUpdateNotes = viewModel::updateNotes,
                     onSaveToVault = viewModel::saveCurrentToVault,
+                    onSetBetaCropStatus = viewModel::setBetaCropStatus,
+                    onSetBetaKnownSlabGrade = viewModel::setBetaKnownSlabGrade,
+                    onToggleBetaDefectTag = viewModel::toggleBetaDefectTag,
+                    onSetBetaVerdictAgreement = viewModel::setBetaVerdictAgreement,
+                    onSaveToVaultAndSendBeta = viewModel::saveToVaultAndSendBetaSample,
                 )
             }
         }

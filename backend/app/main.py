@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
-from fastapi import FastAPI, File, Form, UploadFile
+import json
+
+from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import ValidationError
 
 from app.config import get_provider_statuses, load_settings, save_byok_tokens
 from app.models.schemas import (
+    BetaFeedbackRequest,
+    BetaFeedbackResponse,
+    BetaSummaryResponse,
     CenteringInput,
     GradeEstimateRequest,
     GradeEstimateResponse,
@@ -21,6 +27,7 @@ from app.models.schemas import (
 from app.providers.grading_provider import inspect_card_defects
 from app.providers.market_provider import fetch_market_comps
 from app.providers.vision_provider import identify_card
+from app.services import beta_telemetry
 from app.services.cache import CompsCache
 from app.services.centering import estimate_grade
 from app.services.player_catalog import get_default_player_catalog
@@ -63,10 +70,59 @@ async def list_providers() -> list[ProviderStatus]:
 
 
 @app.post("/api/v1/providers/tokens", response_model=list[ProviderStatus])
-async def update_provider_tokens(payload: TokenUpdateRequest) -> list[ProviderStatus]:
-    """Save or clear BYOK provider tokens locally without exposing full secrets."""
+async def update_provider_tokens(
+    payload: TokenUpdateRequest,
+    x_beta_admin_pin: str | None = Header(default=None, alias="X-Beta-Admin-Pin"),
+) -> list[ProviderStatus]:
+    """Save or clear BYOK provider tokens locally without exposing full secrets.
+
+    When the host sets `BETA_ADMIN_PIN`, a matching `X-Beta-Admin-Pin` header is
+    required so remote beta-tester buddies cannot overwrite host tokens.
+    """
+    settings = load_settings()
+    required_pin = settings.beta_admin_pin.strip()
+    if required_pin and (x_beta_admin_pin or "").strip() != required_pin:
+        raise HTTPException(
+            status_code=403,
+            detail="BETA_ADMIN_PIN required to modify host BYOK tokens",
+        )
     updated = save_byok_tokens(payload)
     return get_provider_statuses(updated)
+
+
+@app.post("/api/v1/beta/feedback", response_model=BetaFeedbackResponse)
+async def beta_feedback_endpoint(payload: BetaFeedbackRequest) -> BetaFeedbackResponse:
+    """Record one beta-tester ground-truth sample (JSON only, no photos)."""
+    return beta_telemetry.record_beta_feedback(payload)
+
+
+@app.post("/api/v1/beta/feedback-with-photos", response_model=BetaFeedbackResponse)
+async def beta_feedback_with_photos_endpoint(
+    payload_json: str = Form(...),
+    front_image: UploadFile | None = File(default=None),
+    back_image: UploadFile | None = File(default=None),
+    corner_images: list[UploadFile] | None = File(default=None),
+) -> BetaFeedbackResponse:
+    """Record a beta sample plus optional 6-shot photos for future YOLO training."""
+    try:
+        payload = BetaFeedbackRequest.model_validate_json(payload_json)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=json.loads(exc.json(include_url=False))) from exc
+
+    images: dict[str, bytes] = {}
+    if front_image is not None:
+        images["front"] = await front_image.read()
+    if back_image is not None:
+        images["back"] = await back_image.read()
+    for idx, corner in enumerate(corner_images or []):
+        images[f"corner_{idx}"] = await corner.read()
+    return beta_telemetry.record_beta_feedback(payload, images=images or None)
+
+
+@app.get("/api/v1/beta/summary", response_model=BetaSummaryResponse)
+async def beta_summary_endpoint() -> BetaSummaryResponse:
+    """Aggregate beta-tester accuracy metrics across all recorded samples."""
+    return beta_telemetry.summarize_beta_feedback()
 
 
 @app.post("/api/v1/identify", response_model=IdentifyResponse)

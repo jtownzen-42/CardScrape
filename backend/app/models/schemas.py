@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from enum import Enum
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -208,3 +208,46 @@ class ProviderStatus(BaseModel):
     cost_tier: str
     masked_preview: str | None = None
     notes: str = ""
+
+
+class BetaFeedbackRequest(BaseModel):
+    """One beta-tester ground-truth sample (mirrors Android `BetaFeedbackRequest`)."""
+
+    scan_id: str
+    created_at: str = ""
+    tester_id: str = "jason"
+    device_model: str = ""
+    android_version: str = ""
+    app_version: str = "0.1.0"
+    predicted_identity: CardIdentity = Field(default_factory=CardIdentity)
+    final_identity: CardIdentity = Field(default_factory=CardIdentity)
+    predicted_grade: int = 9
+    predicted_subgrades: dict[str, float] = Field(default_factory=dict)
+    known_slab_grader: str | None = None
+    known_slab_grade: str | None = None
+    known_subgrades: dict[str, float] = Field(default_factory=dict)
+    crop_status: Literal["CLEAN", "CUT_OFF", "EXTRA_MAT"] = "CLEAN"
+    defect_tags: list[str] = Field(default_factory=list)
+    camera_meta: dict[str, Any] = Field(default_factory=dict)
+    manual_comps: dict[str, float] = Field(default_factory=dict)
+    predicted_verdict: str = "INSUFFICIENT_COMPS"
+    verdict_agreement: Literal["AGREE", "TOO_HIGH", "TOO_LOW"] = "AGREE"
+    notes: str = ""
+
+
+class BetaFeedbackResponse(BaseModel):
+    status: str = "recorded"
+    scan_id: str
+    identity_diff_fields: list[str] = Field(default_factory=list)
+    total_samples: int = 0
+
+
+class BetaSummaryResponse(BaseModel):
+    total_samples: int = 0
+    testers: dict[str, int] = Field(default_factory=dict)
+    field_accuracy_pct: dict[str, float] = Field(default_factory=dict)
+    crop_clean_rate_pct: float = 0.0
+    graded_slab_count: int = 0
+    grade_mae: float | None = None
+    grade_within_one_pct: float | None = None
+    verdict_agreement_pct: float = 0.0

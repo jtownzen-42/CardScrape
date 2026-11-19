@@ -1,5 +1,7 @@
 package com.cardscrape.app.data.api
 
+import com.cardscrape.app.data.model.BetaFeedbackRequest
+import com.cardscrape.app.data.model.BetaFeedbackResponse
 import com.cardscrape.app.data.model.GradeEstimateRequest
 import com.cardscrape.app.data.model.GradeEstimateResponse
 import com.cardscrape.app.data.model.IdentifyResponse
@@ -58,20 +60,76 @@ class CardScrapeApiClient {
         }
     }
 
-    suspend fun updateTokens(baseUrl: String, payload: TokenUpdateRequest): Result<List<ProviderStatus>> =
+    suspend fun updateTokens(
+        baseUrl: String,
+        payload: TokenUpdateRequest,
+        adminPin: String = "",
+    ): Result<List<ProviderStatus>> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val body = json.encodeToString(payload).toRequestBody(jsonMediaType)
-                val req = Request.Builder()
+                val builder = Request.Builder()
                     .url("${baseUrl.trimEnd('/')}/api/v1/providers/tokens")
                     .post(body)
-                    .build()
+                if (adminPin.isNotBlank()) {
+                    builder.header("X-Beta-Admin-Pin", adminPin.trim())
+                }
+                val req = builder.build()
                 client.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) error("HTTP ${resp.code}")
                     json.decodeFromString<List<ProviderStatus>>(resp.body?.string() ?: "[]")
                 }
             }
         }
+
+    suspend fun submitBetaFeedback(
+        baseUrl: String,
+        payload: BetaFeedbackRequest,
+    ): Result<BetaFeedbackResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url("${baseUrl.trimEnd('/')}/api/v1/beta/feedback")
+                .post(json.encodeToString(payload).toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                json.decodeFromString<BetaFeedbackResponse>(resp.body?.string() ?: error("Empty response"))
+            }
+        }
+    }
+
+    suspend fun submitBetaFeedbackWithPhotos(
+        baseUrl: String,
+        payload: BetaFeedbackRequest,
+        frontImagePath: String?,
+        backImagePath: String?,
+        cornerCropPaths: List<String>,
+    ): Result<BetaFeedbackResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            val multipart = MultipartBody.Builder().setType(MultipartBody.FORM)
+                .addFormDataPart("payload_json", json.encodeToString(payload))
+            frontImagePath?.let { path ->
+                val f = File(path)
+                if (f.exists()) multipart.addFormDataPart("front_image", f.name, f.asRequestBody(jpegMediaType))
+            }
+            backImagePath?.let { path ->
+                val f = File(path)
+                if (f.exists()) multipart.addFormDataPart("back_image", f.name, f.asRequestBody(jpegMediaType))
+            }
+            cornerCropPaths.forEach { path ->
+                val f = File(path)
+                if (f.exists()) multipart.addFormDataPart("corner_images", f.name, f.asRequestBody(jpegMediaType))
+            }
+            val req = Request.Builder()
+                .url("${baseUrl.trimEnd('/')}/api/v1/beta/feedback-with-photos")
+                .post(multipart.build())
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                json.decodeFromString<BetaFeedbackResponse>(resp.body?.string() ?: error("Empty response"))
+            }
+        }
+    }
 
     suspend fun identify(
         baseUrl: String,
